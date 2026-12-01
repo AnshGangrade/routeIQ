@@ -24,7 +24,7 @@ let cancelledInterceptions = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const instances = new Map(), routes = new Map(), runs = new Map();
 const strategyJobs=new Map(),optimizationJobs=new Map();
-let rejectAdaptiveLaunch=true;
+let rejectAdaptiveLaunch=true, completeSearch=false, hideAdaptiveRow=false, failComparison=false;
 let providerState='unreachable';
 let panelComplete=false;
 let runNumber = 0, holdRun = true, pollFailures = 1, roadFailure = false, partialFailure = false;
@@ -40,6 +40,10 @@ function apiResponse(url, request) {
       stops: Array.from({ length: body.num_stops }, (_, i) => ({ stop_id: i + 1, x: body.stop_coords?.[i][0] ?? 50 + 40 * Math.cos(i), y: body.stop_coords?.[i][1] ?? 50 + 40 * Math.sin(i) })) };
     Object.assign(instance,{problem_fingerprint:`problem-${instance_id}`,matrix_fingerprint:`matrix-${instance_id}`,distance_units:body.mode==='road'?'meters':'map_units'});
     instances.set(instance_id, instance); return [200, instance];
+  }
+  if (pathname.startsWith('/api/instances/')) {
+    const plan=instances.get(pathname.split('/').pop());
+    return plan?[200,plan]:[404,{detail:'Plan unavailable'}];
   }
   if (pathname === '/api/routing/solve') {
     if (partialFailure && body.method === '2opt') return [503, { detail: 'Refinement temporarily unavailable' }];
@@ -70,6 +74,25 @@ function apiResponse(url, request) {
     return [200,job];
   }
   if(pathname==='/api/optimization/jobs') {
+    if(completeSearch && ['vnd','adaptive'].includes(body.method)){
+      const original=routes.get(body.instance_id+':2opt'),job_id='complete-'+body.method;
+      const controller=body.method==='adaptive'?{model:'fixture',mode:'ollama',calls:1,actual_calls:1,model_seconds:.01,reserved_tokens:16,reported_tokens:8,usage_known:true,decisions:[{stage:'initial',source:'LLM proposal',accepted:true,request:{calls:1}}]}:null;
+      const result={...original,method:body.method,execution:{optimization_job_id:job_id,status:'completed',termination:'local_search_complete',
+        search_status:'completed',schedule_completed:true,independently_validated:true,search_seed:body.search_seed,operation_limit:body.operations,
+        time_limit_seconds:body.seconds,operations:120,controller}};
+      routes.set(body.instance_id+':'+body.method,result);
+      return [202,{...body,job_id,status:'completed',published:true,result,problem_fingerprint:original.problem_fingerprint,matrix_fingerprint:original.matrix_fingerprint}];
+    }
+    if(body.method==='vnd'){
+      const plan=instances.get(body.instance_id);
+      const original=routes.get(body.instance_id+':2opt');
+      const job_id='hybrid-check';
+      const result={...original,method:'vnd',execution:{...original.execution,optimization_job_id:job_id,independently_validated:true,status:'incomplete',termination:'operation_budget'}};
+      routes.set(body.instance_id+':vnd',result);
+      const job={...body,job_id,problem_fingerprint:plan.problem_fingerprint,matrix_fingerprint:plan.matrix_fingerprint,
+        status:'incomplete',termination:'operation_budget',published:true,result};
+      optimizationJobs.set(job_id,job);return [202,job];
+    }
     if(body.method==='adaptive'){
       if(rejectAdaptiveLaunch) return [503,{detail:'Local Ollama is unreachable.'}];
       const plan=instances.get(body.instance_id);
@@ -85,10 +108,14 @@ function apiResponse(url, request) {
     const job={job_id,instance_id:body.instance_id,problem_fingerprint:original.problem_fingerprint,matrix_fingerprint:original.matrix_fingerprint,method:'strategy',status:'completed',result};
     optimizationJobs.set(job_id,job);return [200,job];
   }
-  if(pathname.startsWith('/api/optimization/jobs/'))return [200,optimizationJobs.get(pathname.split('/')[4])];
+  if(pathname.startsWith('/api/optimization/jobs/')){
+    const job=optimizationJobs.get(pathname.split('/')[4]);
+    return job?[200,job]:[404,{detail:'Optimization job not found'}];
+  }
   if (pathname.endsWith('/comparison')) {
+    if(failComparison)return [503,{detail:'Comparison unavailable'}];
     const id = pathname.split('/')[3], instance = instances.get(id);
-    return [200, { instance_id: id, problem_fingerprint:instance.problem_fingerprint,matrix_fingerprint:instance.matrix_fingerprint,num_stops: instance.num_stops, num_drivers: instance.num_drivers, comparisons: [...routes.values()].filter(r => r.instance_id === id).map(r=>({...r,server_verified:true})) }];
+    return [200, { instance_id: id, problem_fingerprint:instance.problem_fingerprint,matrix_fingerprint:instance.matrix_fingerprint,num_stops: instance.num_stops, num_drivers: instance.num_drivers, comparisons: [...routes.values()].filter(r => r.instance_id === id && !(hideAdaptiveRow && r.method==='adaptive')).map(r=>({...r,server_verified:true})) }];
   }
   if (pathname === '/api/evolution/runs') {
     const run_id = `run-${++runNumber}`;
@@ -234,14 +261,32 @@ try {
   await screenshot('04-comparison'); check('Compare is separate and shows only measured same-plan results');
   await evaluate('history.back()'); await waitFor(`!!document.querySelector('.route-summary')`);
   await evaluate('history.forward()'); await waitFor(`!!document.querySelector('.comparison-grid')`); check('Browser Back and Forward preserve the selected route plan');
-  await click('Route Plan','nav a');await click('Run Adaptive LLM search');
+  await click('Route Plan','nav a');await click('Run Hybrid VND');
+  await waitFor(`document.querySelector('.optimizer [role="alert"]')?.textContent.includes('No new completed result')`);
+  await click('Run Adaptive LLM search');
   await click('Compare','nav a');
   await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('Local Ollama is unreachable.')`);
   check('Rejected adaptive preflight remains visible on Compare without a job ID');
+  const reloadCompare=async () => {
+    await send('Page.reload',{ignoreCache:true});
+    await waitFor(`!!document.querySelector('.compare-screen .comparison-grid')`);
+  };
+  await reloadCompare();
+  let content=await evaluate("document.querySelector('.compare-screen').textContent");
+  assert.match(content,/Adaptive VND failed.*Local Ollama is unreachable/);
+  assert.match(content,/Hybrid VND search was incomplete.*operation budget reached.*80.00 map units/);
+  assert.doesNotMatch(content,/has not been run|Missing result/);
+  check('Page reload retains the hybrid incumbent and rejected adaptive launch for the selected plan');
   rejectAdaptiveLaunch=false;
   await click('Route Plan','nav a');await click('Run Adaptive LLM search');await click('Compare','nav a');
   await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('Adaptive VND is running.') && !!document.querySelector('.comparison-grid')`);
   const comparisonReads=()=>requests.filter(r=>r.pathname.endsWith('/comparison')).length;
+  const polls=()=>requests.filter(r=>r.pathname==='/api/optimization/jobs/adaptive-check').length;
+  const beforeReload=polls();
+  await reloadCompare();
+  await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('Adaptive VND is running.')`);
+  assert.ok(polls()>beforeReload);
+  check('Reload reconnects to the original active Adaptive VND job');
   const beforeTerminal=comparisonReads();
   Object.assign(optimizationJobs.get('adaptive-check'),{status:'failed',termination:'controller_unavailable',published:false,
     controller:{model:'fixture',mode:'ollama',calls:1,actual_calls:1,reserved_tokens:0,reported_tokens:0,model_seconds:.01,
@@ -250,6 +295,34 @@ try {
   await delay(1700);
   assert.equal(comparisonReads(),beforeTerminal+1);
   check('Terminal unpublished adaptive job refreshes the open comparison exactly once');
+  await click('Route Plan','nav a');await click('Run Adaptive LLM search');await click('Compare','nav a');
+  await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('Adaptive VND is running.')`);
+  optimizationJobs.delete('adaptive-check');
+  await reloadCompare();
+  await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('no longer available from the backend')`);
+  assert.doesNotMatch(await evaluate("document.querySelector('.compare-screen').textContent"),/has not been run|Missing result/);
+  check('A disappeared job stays unavailable after reload without resubmission');
+  for(const [status,termination,shown] of [['incomplete','deadline','time deadline reached'],['cancelled','cancelled','Adaptive VND was cancelled']]){
+    await click('Route Plan','nav a');await click('Run Adaptive LLM search');await click('Compare','nav a');
+    await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('Adaptive VND is running.')`);
+    const before=comparisonReads();
+    Object.assign(optimizationJobs.get('adaptive-check'),{status,termination,published:false});
+    await waitFor(`document.querySelector('.compare-screen')?.textContent.includes(${JSON.stringify(shown)}) && !document.querySelector('.loading-state')`);
+    await delay(1600);assert.equal(comparisonReads(),before+1);
+  }
+  check('Incomplete and cancelled jobs each trigger one refresh without a published route');
+  completeSearch=true;hideAdaptiveRow=true;
+  await click('Route Plan','nav a');await click('Run Hybrid VND');
+  await waitFor(`document.querySelector('.map-panel select')?.value==='vnd'`);
+  await click('Run Adaptive LLM search');await click('Compare','nav a');
+  await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('has not synchronized')`);
+  failComparison=true;await click('Refresh comparison');
+  await waitFor(`document.querySelector('.compare-screen [role="alert"]')?.textContent.includes('Comparison unavailable')`);
+  assert.ok(await evaluate("!!document.querySelector('.comparison-grid')"));
+  hideAdaptiveRow=false;failComparison=false;await click('Retry comparison');
+  await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('Compared with Hybrid VND, adaptive search produced')`);
+  assert.equal(await evaluate("!!document.querySelector('.compare-screen [role=alert]')"),false);
+  check('Exact published jobs enter efficiency after retry; failed refresh preserves prior routes and clears on success');
   await click('Evolution','nav a');
   assert.equal(await evaluate(`document.querySelectorAll('.strategy-lab select,.strategy-lab input[type=radio]').length`),0);
   assert.equal(await evaluate(`document.querySelectorAll('.lab-tabs,.legacy-lab').length`),0);
@@ -291,12 +364,27 @@ try {
   await screenshot('06-comparison-mobile');
   assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true); check('Small viewport comparison has no horizontal page overflow');
   assert.equal(await evaluate(`document.querySelector('nav').scrollWidth <= document.querySelector('nav').clientWidth`), true);
-  await click('Route Plan', 'nav a'); await click('Edit Plan');
+  // Hold an already received comparison in JS so it can arrive even after the network is aborted.
+  await evaluate(`window.originalFetch=window.fetch; window.fetch=async (...args)=>{
+    const response=await window.originalFetch(...args);
+    if(String(args[0]).endsWith('/plan-1/comparison')){await new Promise(resolve=>window.releaseOldComparison=resolve);}
+    return response;
+  }`);
+  await click('Route Plan','nav a');await click('2-Opt');
+  await waitFor("typeof window.releaseOldComparison==='function'");
+  await click('Edit Plan');
   assert.equal(await evaluate(`document.querySelector('input[aria-label="Delivery stops"]').value`), '7');
   await screenshot('07-setup-mobile');
     partialFailure = true;
   await click('Generate Plan'); await waitFor(`document.querySelector('[role=alert]')?.textContent.includes('Refinement temporarily unavailable')`);
   assert.match(await evaluate(`document.querySelector('.route-summary').textContent`), /100.00 map units/);
+  await click('Compare','nav a');await waitFor("!!document.querySelector('.comparison-grid')");
+  await evaluate("window.fetch=window.originalFetch;window.releaseOldComparison()");
+  await delay(100);
+  assert.doesNotMatch(await evaluate("document.querySelector('.compare-screen').textContent"),/Compared with Hybrid VND|Local Ollama is unreachable|has not been run/);
+  assert.match(await evaluate("document.querySelector('.comparison-diagnostics').textContent"),/problem-plan-2/);
+  check('Delayed comparison from the previous plan cannot replace the new plan or leak its attempts');
+  await click('Route Plan','nav a');
   partialFailure = false; await click('2-Opt'); await waitFor(`document.querySelector('.route-summary')?.textContent.includes('80.00 map units')`); check('Partial routing failures retain usable results and retry successfully');
   await click('Evolution','nav a');await screenshot('09-strategy-experiments-mobile');await click('Apply to current plan');await waitFor(`document.querySelector('.map-panel select')?.value==='strategy'`);
   assert.equal(requests.filter(r=>r.pathname==='/api/optimization/jobs').at(-1).body.instance_id,'plan-2'); check('Same winner recomputes against a different selected instance');

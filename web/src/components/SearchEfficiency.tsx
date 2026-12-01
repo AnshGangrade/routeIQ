@@ -1,5 +1,5 @@
 import type { AdaptiveEvidence, ComparisonResponse, InstanceResponse, MethodComparison } from '../types/api';
-import { attemptMessage, forSelectedPlan, type AdaptiveAttempt } from '../services/adaptiveAttempt';
+import { attemptMessage, samePlan, methodLabel, trackedMethods, type Attempt } from '../services/optimizationAttempts';
 import { formatDistance } from '../services/distance';
 
 const measured = (value: unknown): value is number =>
@@ -40,8 +40,7 @@ function RunMetrics({ row, mode }: { row: MethodComparison; mode: string }) {
 }
 
 interface EfficiencyProps {
-  vndAttempted?: boolean;
-  attempt?: AdaptiveAttempt | null;
+  attempts?: Attempt[];
   loading?: boolean;
   fetchError?: boolean;
   onRetry?: () => void;
@@ -52,29 +51,40 @@ interface EfficiencyProps {
 
 // Use raw rows to explain exclusions. Only rows admitted by Compare's verification
 // gate can reach the arithmetic below.
-export function SearchEfficiency({ comparison, instance, completed, attempt, vndAttempted, loading, fetchError, onRetry }: EfficiencyProps) {
+export function SearchEfficiency({ comparison, instance, completed, attempts = [], loading, fetchError, onRetry }: EfficiencyProps) {
   const conventional = comparison?.comparisons.find(row => row.method === 'vnd');
   const adaptive = comparison?.comparisons.find(row => row.method === 'adaptive');
-  const current = forSelectedPlan(attempt, instance);
-  if (current) {
-    const message = attemptMessage(current);
-    if (message) return <p className="small muted" role="status">{message}</p>;
-    if (current.status === 'completed') {
-      if (loading) return <p role="status">Refreshing the completed Adaptive VND result…</p>;
-      if (fetchError) return <p role="status">Adaptive VND completed. Retry comparison to synchronize its result.</p>;
-      if (!adaptive || current.published === false ||
-          ((current.result?.execution?.optimization_job_id || adaptive.execution?.optimization_job_id) &&
-            adaptive.execution?.optimization_job_id !== current.job_id))
-        return <div className="notice" role="status">Adaptive VND completed, but its completed result is missing from Compare.
-          {onRetry && <button className="text-button" onClick={onRetry}>Refresh comparison</button>}</div>;
+  const scoped = attempts.filter(a => samePlan(a, instance));
+  if (!scoped.length && !conventional && !adaptive) return null;
+  const notices: string[] = [];
+  const missing: string[] = [];
+  let retry = false;
+  for (const method of trackedMethods) {
+    const name = methodLabel(method);
+    const latest = scoped.find(a => a.method === method);
+    const row = method === 'vnd' ? conventional : adaptive;
+    if (!latest) {
+      if (row) notices.push(name+' has a saved historical route without a matching current attempt.');
+      else missing.push(name);
+      continue;
+    }
+    const message = attemptMessage(latest, instance.mode);
+    if (message) {
+      notices.push(message);
+      if (row && completed.includes(row) && (!latest.job_id || row.execution?.optimization_job_id !== latest.job_id))
+        notices.push('The previous completed '+name+' route was retained from an earlier run.');
+    } else if (loading || fetchError || !row || !latest.job_id || latest.job_id !== row.execution?.optimization_job_id) {
+      notices.push(loading ? 'Refreshing the completed '+name+' result…' : name+' completed, but its result has not synchronized with Compare.');
+      retry = !loading;
+    } else if (!latest.published || !latest.verified) {
+      notices.push(name+' lacks confirmation of publication and independent verification for this job.');
     }
   }
-  if (!comparison || (!conventional && !adaptive)) return null;
-  if (!conventional && vndAttempted) return <p className="small muted">Hybrid VND was attempted. Compare has no saved Hybrid VND route for this plan.</p>;
-  if (!conventional || !adaptive) {
-    return <p className="small muted">Run both Hybrid VND and Adaptive VND on the same plan to compare search efficiency.
-      {!adaptive && ' Run Adaptive VND from Route Plan to generate a result for this plan.'}{' '}Missing result: {conventional ? 'Adaptive VND' : 'Hybrid VND'}.</p>;
-  }
+  if (missing.length && !loading && !fetchError) notices.push('Run both Hybrid VND and Adaptive VND on the same plan to compare search efficiency. '+missing.join(' and ')+' has not been run on this plan.');
+  if (notices.length || !comparison || !conventional || !adaptive) return <div className="small muted" role="status">
+    {notices.map(message=><p key={message}>{message}</p>)}
+    {retry && <button className="text-button" onClick={onRetry}>Refresh comparison</button>}{' '}
+    <a href="#routes">Route Plan</a></div>;
 
   const mode = instance.mode;
   const reasons: string[] = [];
@@ -86,21 +96,26 @@ export function SearchEfficiency({ comparison, instance, completed, attempt, vnd
 
   for (const [name,row] of [['Hybrid VND',conventional],['Adaptive VND',adaptive]] as const) {
     const before = reasons.length;
+    const latest = scoped.find(attempt => attempt.method === row.method)!;
+    for (const key of ['search_seed','operation_limit','time_limit_seconds'] as const) {
+      if (row.execution?.[key] !== latest[key]) reasons.push(name+' saved '+key.replace(/_/g,' ')+' differs from its launch settings.');
+    }
     if ('instance_id' in row && row.instance_id !== instance.instance_id) reasons.push(name + ' belongs to another plan.');
     for (const [key,label] of [['problem_fingerprint','problem fingerprint'],['matrix_fingerprint','matrix fingerprint'],['distance_units','distance units']] as const) {
       if (!row[key]) reasons.push(name + ' is missing its ' + label + '.');
       else if (row[key] !== instance[key]) reasons.push(name + ' has different ' + label + ' from the selected plan.');
     }
     if (!row.execution) reasons.push(name + ' has no saved execution metadata.');
-    else if (row.execution.status !== 'completed' || row.execution.schedule_completed === false ||
+    else if (row.execution.status !== 'completed' || row.execution.schedule_completed !== true || row.execution.search_status !== 'completed' ||
              row.execution.budget_exhausted || row.execution.neighborhoods_truncated) {
       reasons.push(name + ' did not complete its search schedule (' + [row.execution.status,row.execution.termination].filter(Boolean).join(', ') + ').');
     }
-    if (row.server_verified !== true || row.feasible !== true) reasons.push(name + ' lacks independent route verification.');
+    if (row.server_verified !== true || row.feasible !== true || row.execution?.independently_validated !== true) reasons.push(name + ' lacks independent route verification.');
     if (!completed.includes(row) && reasons.length === before) reasons.push(name + ' did not pass completed-result verification for this plan.');
   }
 
   const a = adaptive.execution, b = conventional.execution;
+  if (a?.optimization_job_id === b?.optimization_job_id) reasons.push('The two methods must identify distinct optimization jobs.');
   for (const [key,label,unit] of [['search_seed','search seed',''], ['operation_limit','operation limit',''], ['time_limit_seconds','configured time limit',' s']] as const) {
     const left = b?.[key], right = a?.[key];
     if (!measured(left) || !measured(right)) {
@@ -118,7 +133,7 @@ export function SearchEfficiency({ comparison, instance, completed, attempt, vnd
   if (reasons.length || !measured(a?.operations) || !measured(b?.operations)) {
     return <section className="panel"><h2>Search efficiency vs route quality</h2>
       <p>Comparison unavailable.</p><ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
-      <p>Rerun the affected searches from Route Plan on the selected plan using the same seed, operation limit and time limit.</p></section>;
+      <p>Rerun the affected searches from <a href="#routes">Route Plan</a> on the selected plan using the same seed, operation limit and time limit.</p></section>;
   }
   const distance = adaptive.total_distance - conventional.total_distance;
   const work = a.operations - b.operations;

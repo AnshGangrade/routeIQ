@@ -141,8 +141,8 @@ export const api = {
   },
 
   // Comparison
-  async getComparison(instanceId: string): Promise<ComparisonResponse> {
-    return fetchJSON(`${API_BASE}/results/${instanceId}/comparison`);
+  async getComparison(instanceId: string, signal?: AbortSignal): Promise<ComparisonResponse> {
+    return fetchJSON(`${API_BASE}/results/${instanceId}/comparison`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : undefined });
   },
 };
 

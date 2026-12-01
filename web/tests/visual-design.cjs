@@ -93,8 +93,11 @@ test('candidate comparison handles a pending record before evaluation fields arr
 });
 
 const {CompareScreen}=require('../src/components/CompareScreen.tsx');
-function quietComparison(rows) {
- return el(CompareScreen,{instance:{instance_id:'a',mode:'synthetic',num_stops:5,num_drivers:2,stops:[1,2,3,4,5].map(stop_id=>({stop_id})),distance_units:'map_units',matrix_fingerprint:'m',problem_fingerprint:'p'},comparison:{instance_id:'a',matrix_fingerprint:'m',problem_fingerprint:'p',comparisons:rows},loading:false,error:null,busy:false,evolution:null,onRetry(){},onRun(){},onView(){}});
+const planKey = {instance_id:'a',matrix_fingerprint:'m',problem_fingerprint:'p'};
+const completedAttempt = method => ({...planKey,method,status:'completed',job_id:'job-'+method,
+  published:true,verified:true,operation_limit:500,time_limit_seconds:10,search_seed:0,updated:1});
+function quietComparison(rows, attempts=rows.filter(r=>r.execution?.optimization_job_id).map(r=>completedAttempt(r.method))) {
+ return el(CompareScreen,{attempts,instance:{instance_id:'a',mode:'synthetic',num_stops:5,num_drivers:2,stops:[1,2,3,4,5].map(stop_id=>({stop_id})),distance_units:'map_units',matrix_fingerprint:'m',problem_fingerprint:'p'},comparison:{instance_id:'a',matrix_fingerprint:'m',problem_fingerprint:'p',comparisons:rows},loading:false,error:null,busy:false,evolution:null,onRetry(){},onRun(){},onView(){}});
 }
 const quietRow=(method,distance,status='completed')=>({method,total_distance:distance,longest_route_distance:distance/2,server_verified:true,drivers:[{driver_id:0,route:[0,1,2,3,0],distance:distance/2},{driver_id:1,route:[0,4,5,0],distance:distance/2}],computation_time:.01,feasible:true,distance_units:'map_units',matrix_fingerprint:'m',problem_fingerprint:'p',execution:{status,termination:status==='completed'?'local_search_complete':'operation_budget',budget_exhausted:status==='incomplete',operations:100}});
 test('only incomplete comparisons remain collapsed diagnostics without a recommendation',()=>{
@@ -206,7 +209,7 @@ test('contradictory completed comparison metrics are reported as failures instea
 
 function matchedRuns(distance=102, work=75) {
   const conventional=quietRow('vnd',100), adaptive=quietRow('adaptive',distance);
-  for(const row of [conventional,adaptive]) Object.assign(row.execution,{operation_limit:500,time_limit_seconds:10,search_seed:0,operator_calls:6,job_elapsed_seconds:.2});
+  for(const row of [conventional,adaptive]) Object.assign(row.execution,{optimization_job_id:'job-'+row.method,schedule_completed:true,search_status:'completed',independently_validated:true,operation_limit:500,time_limit_seconds:10,search_seed:0,operator_calls:6,job_elapsed_seconds:.2});
   Object.assign(adaptive.execution,{operations:work,job_elapsed_seconds:1.5,controller:{
     mode:'ollama',actual_calls:1,model_seconds:1,usage_known:true,reported_tokens:44,
     decisions:[{stage:'initial',accepted:true,source:'LLM proposal',request:{calls:1,inference_seconds:.75}}]
@@ -220,14 +223,14 @@ test('matched adaptive comparison separates route quality, operations, provider 
   assert.match(quietComparison(matchedRuns(98,110)),/shorter route/);
   assert.match(quietComparison(matchedRuns(98,110)),/10 more solver operations/);
   assert.match(quietComparison(matchedRuns(100,100)),/the same fleet distance/);
-  const zero=matchedRuns(0,0); zero[0]={...zero[1],method:'vnd',execution:{...zero[1].execution,controller:null}};
+  const zero=matchedRuns(0,0); zero[0]={...zero[1],method:'vnd',execution:{...zero[1].execution,controller:null,optimization_job_id:'job-vnd'}};
   assert.match(quietComparison(zero),/percentage unavailable with zero baseline/);
 });
 test('efficiency comparisons require verified matching identity, budgets, provider and completed schedules',()=>{
   for(const patch of [{instance_id:'other'},{matrix_fingerprint:'wrong'},{problem_fingerprint:'wrong'},{distance_units:'meters'},{server_verified:false}]) {
     const [v,a]=matchedRuns();assert.match(quietComparison([v,{...a,...patch}]),/Comparison unavailable/);
   }
-  for(const patch of [{status:'incomplete'},{termination:'controller_stop'},{schedule_completed:false},{search_seed:1},{time_limit_seconds:undefined},{time_limit_seconds:11},{operation_limit:600},{controller:null},{controller:{mode:'offline fixture',decisions:[]}}]) {
+  for(const patch of [{status:'incomplete'},{schedule_completed:undefined},{independently_validated:undefined},{search_status:'incomplete'},{termination:'controller_stop'},{schedule_completed:false},{search_seed:1},{time_limit_seconds:undefined},{time_limit_seconds:11},{operation_limit:600},{controller:null},{controller:{mode:'offline fixture',decisions:[]}}]) {
     const [v,a]=matchedRuns();Object.assign(a.execution,patch);assert.match(quietComparison([v,a]),/Comparison unavailable/);
   }
   const [v,a]=matchedRuns(); delete a.execution.controller.decisions[0].request.inference_seconds;
@@ -266,7 +269,7 @@ test('efficiency guidance distinguishes an absent pair from either missing metho
  for(const [row,missing] of [[v,'Adaptive VND'],[a,'Hybrid VND']]){
    const html=quietComparison([row]);
    assert.match(html,/Run both Hybrid VND and Adaptive VND on the same plan to compare search efficiency/);
-   assert.ok(html.includes('Missing result: '+missing));assert.doesNotMatch(html,/Comparison unavailable\./);
+   assert.ok(html.includes(missing+' has not been run on this plan'));assert.doesNotMatch(html,/Missing result:/);assert.doesNotMatch(html,/Comparison unavailable\./);
  }
 });
 test('all mismatched budgets and missing historical settings identify the affected runs',()=>{
@@ -289,34 +292,63 @@ test('identity, status, validation and provider exclusions are explained individ
 });
 
 
-test('Compare uses the latest plan-scoped adaptive attempt, including unpublished terminal outcomes',()=>{
- const {SearchEfficiency}=require('../src/components/SearchEfficiency.tsx');
- const [v,a]=matchedRuns();
- const instance={instance_id:'plan',matrix_fingerprint:'m',problem_fingerprint:'p',mode:'synthetic',distance_units:'map_units'};
- const renderAttempt=(attempt,rows=[v],extra={})=>el(SearchEfficiency,{instance,comparison:{...instance,comparisons:rows},completed:rows,
-   attempt:attempt && {...instance,job_id:'job',...attempt},...extra});
- assert.match(renderAttempt(null),/Run Adaptive VND from Route Plan/);
- for(const patch of [{instance_id:'other'},{matrix_fingerprint:'other'},{problem_fingerprint:'other'}])
-   assert.match(renderAttempt({...patch,status:'failed'}),/Run Adaptive VND from Route Plan/);
- for(const [patch,expected] of [
-   [{status:'running'},/Adaptive VND is running/],
-   [{status:'cancelled'},/Adaptive VND was cancelled/],
-   [{status:'incomplete',termination:'operation_budget',result:{feasible:true,execution:{independently_validated:true}}},/operation budget reached.*validated incumbent/],
-   [{status:'failed',termination:'controller_unavailable'},/Initial Ollama strategy selection failed/],
-   ...[['timeout','timed out'],['inapplicable_construction','unsupported'],['invalid_model_response','invalid strategy response']].map(([code,text])=>[
-     {status:'failed',controller:{decisions:[{stage:'initial',accepted:false,request:{error:code}}]}},new RegExp(text)])
- ]) {
-   for(const rows of [[v],[v,a]]) {
-     const html=renderAttempt(patch,rows);
-     assert.match(html,expected);assert.doesNotMatch(html,/Missing result|Compared with Hybrid VND, adaptive search produced/);
-   }
+test('both methods report their own latest attempt even without a saved row',()=>{
+ const rows=matchedRuns(), done=rows.map(r=>completedAttempt(r.method));
+ assert.doesNotMatch(quietComparison([],[]),/has not been run|Search efficiency vs route quality/);
+ for (const attempts of [[done[0]],[done[1]],done]) {
+   const running=quietComparison([],attempts.map(a=>({...a,status:'running'})));
+   for(const a of attempts) assert.ok(running.includes((a.method==='vnd'?'Hybrid':'Adaptive')+' VND is running.'));
  }
- const done={status:'completed',published:true};
- assert.match(renderAttempt(done),/completed result is missing/);
- assert.match(renderAttempt(done,[v],{loading:true}),/Refreshing/);
- assert.match(renderAttempt(done,[v],{fetchError:true}),/Retry comparison/);
- assert.match(renderAttempt(done,[v,{...a,execution:{...a.execution,optimization_job_id:'older'}}]),/completed result is missing/);
- assert.match(renderAttempt(done,[v,a]),/Compared with Hybrid VND, adaptive search produced/);
- const {launchFailure}=require('../src/services/adaptiveAttempt.ts');
- assert.doesNotMatch(launchFailure(new Error('private provider payload')),/private provider payload/);
+ for(const status of ['failed','cancelled','incomplete']) {
+   const html=quietComparison([],done.map(a=>({...a,status,termination:status==='incomplete'?'operation_budget':status})));
+   for(const name of ['Hybrid VND','Adaptive VND'])assert.ok(html.includes(name+({failed:' failed',cancelled:' was cancelled',incomplete:' search was incomplete'}[status])));
+   assert.doesNotMatch(html,/has not been run/);
+ }
+ const {fromJob,launchFailure}=require('../src/services/optimizationAttempts.ts');
+ for(const method of ['vnd','adaptive']){
+   const start={...completedAttempt(method),job_id:undefined,status:'pending',verified:false,published:false};
+   const other=done.find(a=>a.method!==method);
+   const render=(patch,records=[])=>quietComparison(records,[other,{...start,...patch}]);
+   const unavailable=Object.assign(new Error('private provider payload'),{status:503});
+   assert.match(render({status:'failed',termination:'launch_failed',failure:launchFailure(unavailable,method)}),
+     method==='vnd'?/backend could not confirm/:/Ollama availability check failed/);
+   const failed=render({status:'failed',termination:'request_failure',job_id:'latest'},rows);
+   assert.match(failed,/previous completed .* route was retained/);assert.doesNotMatch(failed,/private provider payload|has not been run|Compared with Hybrid VND, adaptive search produced/);
+   assert.match(render({status:'cancelled'}),/was cancelled/);
+   assert.match(render({status:'unavailable',job_id:'gone'}),/no longer available/);
+   const incomplete=fromJob(start,{...start,status:'incomplete',job_id:'latest',termination:'operation_budget',
+     result:{...planKey,method,feasible:true,total_distance:12,execution:{independently_validated:true,optimization_job_id:'latest'}}});
+   assert.match(render(incomplete),/operation budget reached.*Validated incumbent at 12.00 map units.*Excluded/);
+   const admitted=completedAttempt(method);
+   assert.match(render(admitted),/has not synchronized/);
+   assert.match(render({...admitted,job_id:'new'},rows),/has not synchronized/);
+   for(const field of ['instance_id','matrix_fingerprint','problem_fingerprint'])
+     assert.match(render({...admitted,[field]:'different'}),/has not been run/);
+   for(const field of ['published','verified'])assert.match(render({...admitted,[field]:false},rows),/lacks confirmation/);
+ }
+ for(const [kind,pattern] of [['timeout',/timed out/],['invalid_model_response',/invalid strategy response/],['inapplicable_construction',/unsupported/]]){
+   const job={...done[1],status:'failed',termination:'controller_unavailable',controller:{decisions:[{stage:'initial',accepted:false,request:{failure_kind:kind}}]}};
+   assert.match(quietComparison(rows,[done[0],fromJob(done[1],job)]),pattern);
+ }
+ assert.match(quietComparison(rows,done),/Compared with Hybrid VND, adaptive search produced/);
+ assert.doesNotMatch(quietComparison(rows,[]),/Compared with Hybrid VND, adaptive search produced/);
+ delete rows[1].execution.optimization_job_id;
+ assert.match(quietComparison(rows,done),/has not synchronized/);
+});
+
+test('storage round-trips sanitized bounded attempts and safely handles corruption or denied writes',()=>{
+ const {saveAttempt,readAttempts}=require('../src/services/optimizationAttempts.ts');
+ let value=null;
+ const original=global.localStorage;
+ try{
+   global.localStorage={getItem:()=>value,setItem:(_,v)=>{value=v;}};
+   let rows=[];
+   for(let i=0;i<60;i++)rows=saveAttempt(rows,{...completedAttempt('adaptive'),instance_id:'plan-'+i,prompt:'sensitive',error:'sensitive'});
+   assert.equal(rows.length,40);assert.equal(readAttempts().length,40);assert.doesNotMatch(value,/sensitive/);
+   rows=saveAttempt(rows,{...rows[0],status:'failed',failure:'timeout'});assert.equal(rows.length,40);assert.deepEqual(readAttempts()[0].failure,'timeout');
+   saveAttempt(rows,{...rows[0],status:'failed',failure:'invalid_settings',operation_limit:-1});
+   assert.equal(readAttempts()[0].operation_limit,null);assert.equal(readAttempts()[0].failure,'invalid_settings');
+   value='broken';assert.deepEqual(readAttempts(),[]);value='[{},null]';assert.deepEqual(readAttempts(),[]);
+   global.localStorage={getItem(){throw Error()},setItem(){throw Error()}};assert.deepEqual(readAttempts(),[]);assert.equal(saveAttempt([],rows[0]).length,1);
+ }finally{if(original===undefined)delete global.localStorage;else global.localStorage=original;}
 });
