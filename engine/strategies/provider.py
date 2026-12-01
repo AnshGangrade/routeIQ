@@ -127,6 +127,7 @@ class AdaptiveOllamaProvider:
                         data.extend(chunk)
                         if len(data)>self.config.max_response_bytes: raise ValueError()
             body = json.loads(data)
+            if not isinstance(body, dict): raise ValueError('Invalid response')
             durations = [body.get('prompt_eval_duration'), body.get('eval_duration')]
             if all(type(value) is int and 0 <= value < 2**63 for value in durations):
                 meta['inference_seconds'] = sum(durations) / 1_000_000_000
@@ -155,7 +156,10 @@ class AdaptiveOllamaProvider:
                 await asyncio.gather(task,return_exceptions=True)
         try:
             proposal=asyncio.run(bounded())
-        except (httpx.HTTPError,ValueError,KeyError,TypeError,RecursionError):
+        except (httpx.HTTPError,ValueError,KeyError,TypeError,RecursionError) as exc:
             proposal=None; meta['error']='provider_or_response_failure'
+            if isinstance(exc, httpx.TimeoutException): meta['failure_kind']='timeout'
+            elif isinstance(exc, httpx.ConnectError): meta['failure_kind']='ollama_unreachable'
+            elif not isinstance(exc, httpx.HTTPError): meta['failure_kind']='invalid_model_response'
         meta['seconds']=time.monotonic()-started
         return proposal,meta

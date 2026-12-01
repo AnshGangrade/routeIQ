@@ -1,4 +1,5 @@
 import type { AdaptiveEvidence, ComparisonResponse, InstanceResponse, MethodComparison } from '../types/api';
+import { attemptMessage, forSelectedPlan, type AdaptiveAttempt } from '../services/adaptiveAttempt';
 import { formatDistance } from '../services/distance';
 
 const measured = (value: unknown): value is number =>
@@ -39,6 +40,11 @@ function RunMetrics({ row, mode }: { row: MethodComparison; mode: string }) {
 }
 
 interface EfficiencyProps {
+  vndAttempted?: boolean;
+  attempt?: AdaptiveAttempt | null;
+  loading?: boolean;
+  fetchError?: boolean;
+  onRetry?: () => void;
   comparison: ComparisonResponse | null;
   instance: InstanceResponse;
   completed: MethodComparison[];
@@ -46,13 +52,28 @@ interface EfficiencyProps {
 
 // Use raw rows to explain exclusions. Only rows admitted by Compare's verification
 // gate can reach the arithmetic below.
-export function SearchEfficiency({ comparison, instance, completed }: EfficiencyProps) {
+export function SearchEfficiency({ comparison, instance, completed, attempt, vndAttempted, loading, fetchError, onRetry }: EfficiencyProps) {
   const conventional = comparison?.comparisons.find(row => row.method === 'vnd');
   const adaptive = comparison?.comparisons.find(row => row.method === 'adaptive');
+  const current = forSelectedPlan(attempt, instance);
+  if (current) {
+    const message = attemptMessage(current);
+    if (message) return <p className="small muted" role="status">{message}</p>;
+    if (current.status === 'completed') {
+      if (loading) return <p role="status">Refreshing the completed Adaptive VND result…</p>;
+      if (fetchError) return <p role="status">Adaptive VND completed. Retry comparison to synchronize its result.</p>;
+      if (!adaptive || current.published === false ||
+          ((current.result?.execution?.optimization_job_id || adaptive.execution?.optimization_job_id) &&
+            adaptive.execution?.optimization_job_id !== current.job_id))
+        return <div className="notice" role="status">Adaptive VND completed, but its completed result is missing from Compare.
+          {onRetry && <button className="text-button" onClick={onRetry}>Refresh comparison</button>}</div>;
+    }
+  }
   if (!comparison || (!conventional && !adaptive)) return null;
+  if (!conventional && vndAttempted) return <p className="small muted">Hybrid VND was attempted. Compare has no saved Hybrid VND route for this plan.</p>;
   if (!conventional || !adaptive) {
     return <p className="small muted">Run both Hybrid VND and Adaptive VND on the same plan to compare search efficiency.
-      {' '}Missing result: {conventional ? 'Adaptive VND' : 'Hybrid VND'}.</p>;
+      {!adaptive && ' Run Adaptive VND from Route Plan to generate a result for this plan.'}{' '}Missing result: {conventional ? 'Adaptive VND' : 'Hybrid VND'}.</p>;
   }
 
   const mode = instance.mode;

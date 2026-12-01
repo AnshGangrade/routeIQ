@@ -1,3 +1,4 @@
+import { launchFailure, type AdaptiveAttempt } from './services/adaptiveAttempt';
 import { PlanningWorkspace } from './components/PlanningWorkspace';
 import { draftIdentity } from './services/planning';
 import { ComparisonRun, type ComparisonProgress } from './services/comparison';
@@ -21,6 +22,13 @@ function App() {
   const [strategyStatus, setStrategyStatus] = useState<string | null>(null);
   const [budget, setBudget] = useState(defaultBudget);
   const [optimization, setOptimization] = useState<OptimizationJob | null>(null);
+  const [vndAttempted, setVndAttempted] = useState(false);
+  const [adaptiveAttempt, setAdaptiveAttempt] = useState<AdaptiveAttempt | null>(null);
+  const comparisonDirty = useRef(false);
+  const invalidateComparison = () => {
+    comparisonDirty.current = true;
+    setRefresh(value => value + 1);
+  };
   const [optimizationId, setOptimizationId] = useState<string | null>(null);
   const [optimizationError, setOptimizationError] = useState<string | null>(null);
   const [submittedDraft, setSubmittedDraft] = useState<string | null>(null);
@@ -58,21 +66,37 @@ function App() {
       if (instance.problem_fingerprint && progress.problem_fingerprint !== instance.problem_fingerprint ||
           instance.matrix_fingerprint && progress.matrix_fingerprint !== instance.matrix_fingerprint)
         throw new Error('Optimization result uses another problem matrix.');
+      if (progress.method === 'adaptive') {
+        setAdaptiveAttempt(progress);
+        if (!activeStatus(progress.status)) invalidateComparison();
+      }
       setOptimizationError(null); setOptimization(progress);
       if (progress.status === 'failed') setOptimizationError(progress.error || 'Optimization failed. Your earlier routes were retained.');
       if (progress.status==='incomplete') setOptimizationError('No new completed result was produced. Your previous completed routes were retained.');
-      const published=completedOptimizationResult(instance,progress);
+      let published;
+      try {
+        published = completedOptimizationResult(instance,progress);
+      } catch {
+        setOptimizationError('The completed route failed verification. Previous routes were retained.');
+        return;
+      }
       if (published) {
         setResults(previous => new Map(previous).set(progress.method, published)); setMethod(progress.method); setDriver(null);
       }
     }, (message, terminal) => {
       if (optimizationRef.current !== optimizationId) return;
       setOptimizationError(`Progress unavailable: ${message} ${terminal ? 'The job is no longer available. Create a new plan if the server restarted.' : 'Retrying automatically.'}`);
+      if (terminal) {
+        setAdaptiveAttempt(previous => previous?.job_id === optimizationId
+          ? {...previous, status:'failed', termination:'job_unavailable'} : previous);
+        invalidateComparison();
+      }
       if (terminal) setOptimization(previous => previous ? { ...previous, status: 'failed', stage: 'finished', error: message } : previous);
     });
   }, [optimizationId, instance]);
   useEffect(() => {
-    if (view !== 'compare' || !instance) return;
+    if (!instance || (view !== 'compare' && !comparisonDirty.current)) return;
+    comparisonDirty.current = false;
     let current = true;
     setComparison(null); setComparisonError(null); setComparisonLoading(true);
     api.getComparison(instance.instance_id).then(response => {
@@ -104,6 +128,7 @@ function App() {
   const create = () => perform('Creating your plan…', async () => {
     if (optimizing) throw new Error('Finish or cancel the current optimization first.');
     const plan = await generatePlan(draft, setBusy);
+    setVndAttempted(false); setAdaptiveAttempt(null); comparisonDirty.current = false;
     optimizationRef.current = null; setOptimizationId(null); setOptimization(null); setOptimizationError(null);
     instanceRef.current = plan.instance.instance_id;
     setComparisonProgress(null); setInstance(plan.instance); setResults(plan.results); setDriver(null);
@@ -117,11 +142,29 @@ function App() {
     if (!instance || draftChanged || optimizing) throw new Error('Select a plan and finish any active optimization first.');
     if (!Number.isInteger(budget.operations) || budget.operations < 0 || budget.operations > 500000 || !Number.isFinite(budget.seconds) || budget.seconds < 0 || budget.seconds > 30 || !Number.isInteger(budget.search_seed) || budget.search_seed < 0 || budget.search_seed > 4294967295)
       throw new Error('Use 0–500,000 operations, 0–30 seconds, and a whole-number search seed.');
-    const response = await api.startOptimization({ instance_id: instance.instance_id, method: selected, search_seed:budget.search_seed,
+    const identity = {instance_id:instance.instance_id, problem_fingerprint:instance.problem_fingerprint!,
+      matrix_fingerprint:instance.matrix_fingerprint!};
+    if (selected === 'vnd') setVndAttempted(true);
+    if (selected === 'adaptive') setAdaptiveAttempt({...identity, status:'pending'});
+    let response: OptimizationJob;
+    try {
+      response = await api.startOptimization({ instance_id: instance.instance_id, method: selected, search_seed:budget.search_seed,
       ...(selected==='strategy' ? {} : {operations:budget.operations,seconds:budget.seconds}),
       ...(selected === 'adaptive' ? {adaptive:{provider:{model:budget.adaptiveModel || 'qwen3:1.7b',temperature:.3,timeout:5,retries:0,max_tokens:768},experience_job_ids:(budget.experienceJobs || '').split(',').map(s=>s.trim()).filter(Boolean)}} : {}),
       ...(selected === 'strategy' ? { strategy_job_id: strategyJob, strategy_id: strategyId } : {}) });
-    if (response.instance_id !== instanceRef.current || response.method !== selected) throw new Error('Optimization started for an unexpected plan.');
+      if (response.instance_id !== instanceRef.current || response.method !== selected ||
+          response.problem_fingerprint !== identity.problem_fingerprint || response.matrix_fingerprint !== identity.matrix_fingerprint)
+        throw new Error('Optimization started for an unexpected plan or matrix.');
+    } catch (reason) {
+      if (selected !== 'adaptive') throw reason;
+      const message = launchFailure(reason);
+      if (instanceRef.current === identity.instance_id) {
+        setAdaptiveAttempt({...identity, status:'failed', termination:'launch_failed', error:message});
+        invalidateComparison();
+      }
+      throw new Error(message);
+    }
+    if (selected === 'adaptive') setAdaptiveAttempt(response);
     optimizationRef.current = response.job_id; setOptimization(response); setOptimizationError(null); setOptimizationId(response.job_id);
     if (selected === 'strategy') navigate('routes');
   });
@@ -160,7 +203,7 @@ function App() {
       {draftChanged && view !== 'routes' && view !== 'setup' && <p className="notice" role="status">You have unapplied setup changes. Displayed results still belong to the saved plan. <a className="text-button" href="#setup">Review and generate a new plan</a></p>}
       {view === 'home' && <Home hasInstance={!!instance} instance={instance} stale={draftChanged} />}
       {planVisited && <div className="planning-host" hidden={view!=='setup'&&view!=='routes'}><PlanningWorkspace draft={draft} setDraft={setDraft} instance={instance} result={currentResult} results={results} stale={draftChanged} busy={busyNow} method={method} onMethod={value=>{setMethod(value);setDriver(null);}} driver={driver} onDriver={setDriver} onGenerate={create} onRun={solve} budget={budget} setBudget={setBudget} job={optimization} optimizationError={optimizationError} onCancel={cancelOptimization}/></div>}
-      {view === 'compare' && (instance && !draftChanged ? <CompareScreen onCompare={runComparison} onCancelComparison={cancelComparison} progress={comparisonProgress} instance={instance} comparison={comparison} loading={comparisonLoading} error={comparisonError} busy={busyNow} evolution={null} appliedRunId={null} onRetry={() => setRefresh(value => value + 1)} onRun={solve} onView={value => { if (results.has(value)) { setMethod(value); setDriver(null); navigate('routes'); } else void solve(value); }} /> : emptyPlan)}
+      {view === 'compare' && (instance && !draftChanged ? <CompareScreen vndAttempted={vndAttempted} adaptiveAttempt={adaptiveAttempt} onCompare={runComparison} onCancelComparison={cancelComparison} progress={comparisonProgress} instance={instance} comparison={comparison} loading={comparisonLoading} error={comparisonError} busy={busyNow} evolution={null} appliedRunId={null} onRetry={() => setRefresh(value => value + 1)} onRun={solve} onView={value => { if (results.has(value)) { setMethod(value); setDriver(null); navigate('routes'); } else void solve(value); }} /> : emptyPlan)}
       {labVisited && <div hidden={view !== 'lab'}><StrategyLab hasInstance={!!instance && !draftChanged} applying={busyNow} onApply={(job, candidate) => optimize('strategy', job, candidate)} onStatus={setStrategyStatus} /></div>}
     </main><footer className="app-footer"><span>RouteIQ · Delivery route planning</span></footer>
   </div></ConfirmationProvider>;

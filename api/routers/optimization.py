@@ -120,7 +120,7 @@ def execute(job_id, request, resolved):
                 raise ValueError('Independent result verification failed')
             execution = {
                 **outcome.execution_contract,
-                'independently_validated':True, 'search_scope':scope,
+                'independently_validated':True, 'search_scope':scope, 'optimization_job_id':job_id,
                 'status': 'failed' if outcome.errors or outcome.status == 'failed' else
                           'completed' if outcome.status == 'completed' else 'incomplete',
                 'termination': outcome.termination_reason, 'initial_distance': outcome.initial_solution.total_distance,
@@ -219,7 +219,7 @@ def start(request: OptimizeRequest, tasks: BackgroundTasks):
         jobs[job_id] = {'cancel': Event(), 'started': time.monotonic(), 'state': {
             'job_id': job_id, 'instance_id': request.instance_id, 'method': request.method,
             'problem_fingerprint': resolved[1].fingerprint, 'matrix_fingerprint': resolved[1].matrix_fingerprint,
-            'status': 'pending', 'stage': 'queued', 'result': None, 'error': None,
+            'status': 'pending', 'stage': 'queued', 'published': False, 'result': None, 'error': None,
             'request': request.model_dump(mode='json')}}
     tasks.add_task(execute, job_id, request, resolved)
     return deepcopy(jobs[job_id]['state'])

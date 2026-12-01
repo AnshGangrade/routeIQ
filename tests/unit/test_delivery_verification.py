@@ -99,6 +99,7 @@ def test_scoped_adaptive_cancellation_reaches_terminal_without_affecting_other_j
     assert opt.jobs[jobs[1]['job_id']]['state']['status']=='pending' and not providers
     opt.execute(jobs[1]['job_id'],requests[1],opt.resolve(requests[1]))
     result=opt.jobs[jobs[1]['job_id']]['state']['result']
+    assert result['execution']['optimization_job_id'] == jobs[1]['job_id']
     assert result['instance_id']==plans[1]['instance_id'] and providers[0].closed
     p=storage.instance_store[plans[1]['instance_id']]['problem']
     assert validate_fleet_solution(p,[d['route'] for d in result['drivers']]).total_distance==result['total_distance']
@@ -117,4 +118,6 @@ def test_provider_failures_are_bounded_sanitized_and_never_fabricate_actions(fai
     provider=AdaptiveOllamaProvider(ProviderConfig(retries=0,timeout=1),httpx.MockTransport(handle))
     action,meta=provider.request('{}',AdaptiveAction,seed=0,seconds=1,context_tokens=4096,cancel=lambda:False)
     assert action is None and meta['error']=='provider_or_response_failure'
+    if failure == 'unavailable': assert meta['failure_kind'] == 'ollama_unreachable'
+    if failure in ('unfinished','oversize'): assert meta['failure_kind'] == 'invalid_model_response'
     assert len(calls)==1 and 'private-fixture-detail' not in json.dumps(meta)

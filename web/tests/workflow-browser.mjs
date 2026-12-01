@@ -24,6 +24,7 @@ let cancelledInterceptions = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const instances = new Map(), routes = new Map(), runs = new Map();
 const strategyJobs=new Map(),optimizationJobs=new Map();
+let rejectAdaptiveLaunch=true;
 let providerState='unreachable';
 let panelComplete=false;
 let runNumber = 0, holdRun = true, pollFailures = 1, roadFailure = false, partialFailure = false;
@@ -69,6 +70,13 @@ function apiResponse(url, request) {
     return [200,job];
   }
   if(pathname==='/api/optimization/jobs') {
+    if(body.method==='adaptive'){
+      if(rejectAdaptiveLaunch) return [503,{detail:'Local Ollama is unreachable.'}];
+      const plan=instances.get(body.instance_id);
+      const job={job_id:'adaptive-check',instance_id:body.instance_id,method:'adaptive',status:'running',
+        problem_fingerprint:plan.problem_fingerprint,matrix_fingerprint:plan.matrix_fingerprint};
+      optimizationJobs.set(job.job_id,job);return [202,job];
+    }
     assert.equal(strategyJobs.get(body.strategy_job_id).status,'completed');
     const job_id=`optimization-${optimizationJobs.size+1}`;
     const original=routes.get(body.instance_id+':2opt');assert.ok(original);
@@ -226,6 +234,22 @@ try {
   await screenshot('04-comparison'); check('Compare is separate and shows only measured same-plan results');
   await evaluate('history.back()'); await waitFor(`!!document.querySelector('.route-summary')`);
   await evaluate('history.forward()'); await waitFor(`!!document.querySelector('.comparison-grid')`); check('Browser Back and Forward preserve the selected route plan');
+  await click('Route Plan','nav a');await click('Run Adaptive LLM search');
+  await click('Compare','nav a');
+  await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('Local Ollama is unreachable.')`);
+  check('Rejected adaptive preflight remains visible on Compare without a job ID');
+  rejectAdaptiveLaunch=false;
+  await click('Route Plan','nav a');await click('Run Adaptive LLM search');await click('Compare','nav a');
+  await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('Adaptive VND is running.') && !!document.querySelector('.comparison-grid')`);
+  const comparisonReads=()=>requests.filter(r=>r.pathname.endsWith('/comparison')).length;
+  const beforeTerminal=comparisonReads();
+  Object.assign(optimizationJobs.get('adaptive-check'),{status:'failed',termination:'controller_unavailable',published:false,
+    controller:{model:'fixture',mode:'ollama',calls:1,actual_calls:1,reserved_tokens:0,reported_tokens:0,model_seconds:.01,
+      decisions:[{stage:'initial',source:'LLM proposal',accepted:false,request:{error:'timeout'}}]}});
+  await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('The Ollama request timed out.') && !!document.querySelector('.comparison-grid')`);
+  await delay(1700);
+  assert.equal(comparisonReads(),beforeTerminal+1);
+  check('Terminal unpublished adaptive job refreshes the open comparison exactly once');
   await click('Evolution','nav a');
   assert.equal(await evaluate(`document.querySelectorAll('.strategy-lab select,.strategy-lab input[type=radio]').length`),0);
   assert.equal(await evaluate(`document.querySelectorAll('.lab-tabs,.legacy-lab').length`),0);

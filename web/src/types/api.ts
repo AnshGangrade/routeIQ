@@ -196,6 +196,7 @@ export interface ComparisonResponse {
 }
 
 export interface Execution {
+  optimization_job_id?: string;
   independently_validated?: boolean;
   schema_version?: string; route_validity?: string; search_status?: string;
   schedule_completed?: boolean; neighborhoods_truncated?: number;
@@ -216,7 +217,7 @@ export interface AdaptiveEvidence {
   mode: string; model: string; calls: number; reserved_tokens: number; reported_tokens: number;
   actual_calls?: number;
   usage_known: boolean; model_seconds: number;
-  decisions: Array<{stage:string;source:string;accepted:boolean;request:{error?:string|null;calls?:number;inference_seconds?:number};
+  decisions: Array<{stage:string;source:string;accepted:boolean;request:{failure_kind?:string;error?:string|null;calls?:number;inference_seconds?:number};
     proposal?:{rationale?:string;action?:string;operators?:string[];operation_slice?:number;config?:Record<string,unknown>}|null;
     execution?:{status:string;reason?:string;action?:string};
     telemetry?:{operator_order?:string[];best_distance:number;improvement_since_checkpoint:number;stagnated:boolean;operations:number;remaining_operations:number;

@@ -287,3 +287,36 @@ test('identity, status, validation and provider exclusions are explained individ
    /did not complete its search schedule \(incomplete, deadline\)/,/lacks a recorded accepted Ollama initial selection/])assert.match(html,pattern);
  assert.doesNotMatch(html,/Compared with Hybrid VND, adaptive search produced/);
 });
+
+
+test('Compare uses the latest plan-scoped adaptive attempt, including unpublished terminal outcomes',()=>{
+ const {SearchEfficiency}=require('../src/components/SearchEfficiency.tsx');
+ const [v,a]=matchedRuns();
+ const instance={instance_id:'plan',matrix_fingerprint:'m',problem_fingerprint:'p',mode:'synthetic',distance_units:'map_units'};
+ const renderAttempt=(attempt,rows=[v],extra={})=>el(SearchEfficiency,{instance,comparison:{...instance,comparisons:rows},completed:rows,
+   attempt:attempt && {...instance,job_id:'job',...attempt},...extra});
+ assert.match(renderAttempt(null),/Run Adaptive VND from Route Plan/);
+ for(const patch of [{instance_id:'other'},{matrix_fingerprint:'other'},{problem_fingerprint:'other'}])
+   assert.match(renderAttempt({...patch,status:'failed'}),/Run Adaptive VND from Route Plan/);
+ for(const [patch,expected] of [
+   [{status:'running'},/Adaptive VND is running/],
+   [{status:'cancelled'},/Adaptive VND was cancelled/],
+   [{status:'incomplete',termination:'operation_budget',result:{feasible:true,execution:{independently_validated:true}}},/operation budget reached.*validated incumbent/],
+   [{status:'failed',termination:'controller_unavailable'},/Initial Ollama strategy selection failed/],
+   ...[['timeout','timed out'],['inapplicable_construction','unsupported'],['invalid_model_response','invalid strategy response']].map(([code,text])=>[
+     {status:'failed',controller:{decisions:[{stage:'initial',accepted:false,request:{error:code}}]}},new RegExp(text)])
+ ]) {
+   for(const rows of [[v],[v,a]]) {
+     const html=renderAttempt(patch,rows);
+     assert.match(html,expected);assert.doesNotMatch(html,/Missing result|Compared with Hybrid VND, adaptive search produced/);
+   }
+ }
+ const done={status:'completed',published:true};
+ assert.match(renderAttempt(done),/completed result is missing/);
+ assert.match(renderAttempt(done,[v],{loading:true}),/Refreshing/);
+ assert.match(renderAttempt(done,[v],{fetchError:true}),/Retry comparison/);
+ assert.match(renderAttempt(done,[v,{...a,execution:{...a.execution,optimization_job_id:'older'}}]),/completed result is missing/);
+ assert.match(renderAttempt(done,[v,a]),/Compared with Hybrid VND, adaptive search produced/);
+ const {launchFailure}=require('../src/services/adaptiveAttempt.ts');
+ assert.doesNotMatch(launchFailure(new Error('private provider payload')),/private provider payload/);
+});
