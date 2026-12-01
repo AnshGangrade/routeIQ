@@ -113,7 +113,11 @@ class AdaptiveController:
             'problem':self.state['problem'],'telemetry':telemetry,
             'semantics':'continue keeps priority; reorder selects an ordered operator subset; diversify uses the existing seeded stop swap only if the host allows it; stop ends search. operation_slice allocates remaining work, never adds work. Stagnation is observed, not proof of optimality.',
             'schema':AdaptiveAction.model_json_schema()}
-        proposal,meta=self._request(payload,AdaptiveAction,budget)
+        self.state['pending_checkpoint'] = telemetry
+        try:
+            proposal,meta=self._request(payload,AdaptiveAction,budget)
+        finally:
+            self.state.pop('pending_checkpoint', None)
         entry={'stage':'checkpoint','telemetry':deepcopy(telemetry),'request':meta,
                'proposal':proposal.model_dump(mode='json') if proposal else None,
                'source':self.source if proposal else 'deterministic fallback','accepted':proposal is not None}

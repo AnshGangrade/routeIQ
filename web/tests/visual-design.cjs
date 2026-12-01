@@ -202,3 +202,49 @@ test('contradictory completed comparison metrics are reported as failures instea
  await new ComparisonRun(presetInstance,p=>progress.push(p),r=>received.push(r),client).run();
  assert.equal(received.length,0);assert.equal(progress.at(-1).status,'failed');assert.equal(progress.at(-1).errors.length,3);
 });
+
+function matchedRuns(distance=102, work=75) {
+  const conventional=quietRow('vnd',100), adaptive=quietRow('adaptive',distance);
+  for(const row of [conventional,adaptive]) Object.assign(row.execution,{operation_limit:500,time_limit_seconds:10,search_seed:0,operator_calls:6,job_elapsed_seconds:.2});
+  Object.assign(adaptive.execution,{operations:work,job_elapsed_seconds:1.5,controller:{
+    mode:'ollama',actual_calls:1,model_seconds:1,usage_known:true,reported_tokens:44,
+    decisions:[{stage:'initial',accepted:true,source:'LLM proposal',request:{calls:1,inference_seconds:.75}}]
+  }});
+  return [conventional,adaptive];
+}
+
+test('matched adaptive comparison separates route quality, operations, provider and elapsed time',()=>{
+  const html=quietComparison(matchedRuns());
+  for(const pattern of [/longer route/,/2.00 map units difference/,/2.00%/,/25 fewer solver operations/,/25.00%/,/Total job time was higher/,/0.750 s/,/1.000 s/,/1.500 s/]) assert.match(html,pattern);
+  assert.match(quietComparison(matchedRuns(98,110)),/shorter route/);
+  assert.match(quietComparison(matchedRuns(98,110)),/10 more solver operations/);
+  assert.match(quietComparison(matchedRuns(100,100)),/the same fleet distance/);
+  const zero=matchedRuns(0,0); zero[0]={...zero[1],method:'vnd',execution:{...zero[1].execution,controller:null}};
+  assert.match(quietComparison(zero),/percentage unavailable with zero baseline/);
+});
+test('efficiency comparisons require verified matching identity, budgets, provider and completed schedules',()=>{
+  for(const patch of [{instance_id:'other'},{matrix_fingerprint:'wrong'},{problem_fingerprint:'wrong'},{distance_units:'meters'},{server_verified:false}]) {
+    const [v,a]=matchedRuns();assert.match(quietComparison([v,{...a,...patch}]),/Comparison unavailable/);
+  }
+  for(const patch of [{status:'incomplete'},{termination:'controller_stop'},{schedule_completed:false},{search_seed:1},{time_limit_seconds:undefined},{time_limit_seconds:11},{operation_limit:600},{controller:null},{controller:{mode:'offline fixture',decisions:[]}}]) {
+    const [v,a]=matchedRuns();Object.assign(a.execution,patch);assert.match(quietComparison([v,a]),/Comparison unavailable/);
+  }
+  const [v,a]=matchedRuns(); delete a.execution.controller.decisions[0].request.inference_seconds;
+  assert.match(quietComparison([v,a]),/prompt and generation\)<\/dt><dd>Unavailable/);
+});
+test('optimization choices explain bounded adaptive allocation and show only recorded activity',()=>{
+  const {OptimizationControls,defaultBudget}=require('../src/components/OptimizationControls.tsx');
+  const props={budget:defaultBudget,busy:false,job:null};
+  const html=el(OptimizationControls,props);
+  assert.match(html,/Hybrid VND . Conventional search/);assert.match(html,/Adaptive VND . LLM-guided search/);
+  assert.match(html,/sequence of local-search neighbourhood operators/);assert.match(html,/substantially reduces solver work/);
+  assert.doesNotMatch(html,/Adaptive search activity/);
+  const {AdaptiveActivity}=require('../src/components/AdaptiveActivity.tsx');
+  const telemetry={operator_order:['swap'],best_distance:20,improvement_since_checkpoint:2,remaining_operations:80,operator_statistics:{swap:{attempts:4,accepted_improvements:1,rejected_moves:3,operations:20,improvement_per_operation:.1}}};
+  const evidence={decisions:[],pending_checkpoint:telemetry,problem:{distance_units:'meters'}};
+  assert.match(el(AdaptiveActivity,{evidence}),/Requesting a search decision/);
+  assert.doesNotMatch(el(AdaptiveActivity,{evidence}),/Strategy selected/);
+  const decision={stage:'checkpoint',source:'deterministic fallback',request:{error:'timeout'},execution:{action:'continue',status:'applied'},telemetry};
+  const actual=el(AdaptiveActivity,{evidence:{decisions:[decision],problem:evidence.problem}});
+  for(const pattern of [/timeout/,/deterministic fallback/,/continue \/ applied/,/20.00 m/,/80 operations remaining/,/4 attempts/])assert.match(actual,pattern);
+});

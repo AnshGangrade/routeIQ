@@ -98,6 +98,24 @@ def test_counters_show_actual_improvement_without_weakening_incumbent():
     assert all(a.best_distance>=b.best_distance for a,b in zip(r.events,r.events[1:]))
 
 
+def test_pending_feedback_is_published_before_provider_responds():
+    snapshots = []
+
+    class InspectCheckpoint(Scripted):
+        def request(self, prompt, schema, **kwargs):
+            if schema is AdaptiveAction:
+                assert snapshots[-1]['pending_checkpoint'] == json.loads(prompt)['telemetry']
+            return super().request(prompt, schema, **kwargs)
+
+    provider = InspectCheckpoint()
+    controller = AdaptiveController(provider=provider, progress=snapshots.append)
+    result = solve_hybrid(problem(), controller=controller, operation_budget=20000,
+                          time_limit_seconds=60, search_seed=0)
+    assert any('pending_checkpoint' in state for state in snapshots)
+    assert 'pending_checkpoint' not in result.controller
+    assert any(d.get('execution') for d in result.controller['decisions'])
+
+
 def test_invalid_feedback_keeps_valid_incumbent_and_records_nonrandom_fallback():
     r,provider=controlled(actions=[None])
     decisions=r.controller['decisions']
@@ -148,11 +166,12 @@ def test_real_provider_serialization_seed_zero_schema_and_tokens():
     captured=[]
     def handle(request):
         captured.append(json.loads(request.content))
-        return httpx.Response(200,json={'done':True,'message':{'content':'{"action":"continue"}'},'prompt_eval_count':40,'eval_count':8})
+        return httpx.Response(200,json={'done':True,'message':{'content':'{"action":"continue"}'},'prompt_eval_count':40,'eval_count':8,'prompt_eval_duration':1000000,'eval_duration':4000000})
     config=ProviderConfig(model='qwen3:1.7b',temperature=.2,timeout=1,retries=0,max_tokens=64)
     provider=AdaptiveOllamaProvider(config,httpx.MockTransport(handle))
     proposal,meta=provider.request('{}',AdaptiveAction,seed=0,seconds=1,context_tokens=4096,cancel=lambda:False)
     assert proposal.action=='continue' and meta['tokens']==48
+    assert meta['inference_seconds']==.005
     payload=captured[0]
     assert payload['model']=='qwen3:1.7b' and payload['options']=={'temperature':.2,'seed':0,'num_predict':64,'num_ctx':4096}
     assert payload['format']==AdaptiveAction.model_json_schema()
@@ -260,6 +279,8 @@ def test_actual_api_adaptive_application_and_unavailable_provider(monkeypatch):
         checked=validate_fleet_solution(p,[d['route'] for d in result['drivers']])
         assert result['total_distance']==checked.total_distance
         assert result['problem_fingerprint']==p.fingerprint
+        assert result['execution']['time_limit_seconds']==request['seconds']
+        assert result['execution']['job_elapsed_seconds']>=result['computation_time']
         assert result['execution']['controller']['mode']=='offline test fixture'
         assert any(r['method']=='adaptive' for r in client.get('/api/results/'+plan['instance_id']+'/comparison').json()['comparisons'])
     optimization.jobs.clear();storage.instance_store.clear();storage.routing_results.clear()

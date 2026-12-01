@@ -127,6 +127,9 @@ class AdaptiveOllamaProvider:
                         data.extend(chunk)
                         if len(data)>self.config.max_response_bytes: raise ValueError()
             body = json.loads(data)
+            durations = [body.get('prompt_eval_duration'), body.get('eval_duration')]
+            if all(type(value) is int and 0 <= value < 2**63 for value in durations):
+                meta['inference_seconds'] = sum(durations) / 1_000_000_000
             counts = [body.get('prompt_eval_count'),body.get('eval_count')]
             if all(type(v) is int and v>=0 for v in counts): meta['tokens'] = sum(counts)
             if body.get('done') is not True: raise ValueError()

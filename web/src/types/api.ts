@@ -202,6 +202,7 @@ export interface Execution {
   controller?: AdaptiveEvidence | null;
   status: string; termination: string; initial_distance?: number; final_distance?: number;
   improvement_percent?: number; initial_definition?: string; operations: number | null;
+  time_limit_seconds?: number; job_elapsed_seconds?: number;
   operation_limit?: number; search_seed?: number; budget_exhausted: boolean;
   operator_calls?: number; accepted_moves?: number; ils_iterations?: number; selected_source?: string;
   strategy_job_id?: string | null; strategy_id?: string | null; strategy_fingerprint?: string | null;
@@ -210,14 +211,16 @@ export interface Execution {
   raw_events?: Array<{ stage: string; method: string; status: string; raw_distance: number | null; retained_distance: number; accepted: boolean }>;
 }
 export interface AdaptiveEvidence {
+  pending_checkpoint?: NonNullable<AdaptiveEvidence['decisions'][number]['telemetry']>;
   problem?:{distance_units:string};
   mode: string; model: string; calls: number; reserved_tokens: number; reported_tokens: number;
+  actual_calls?: number;
   usage_known: boolean; model_seconds: number;
-  decisions: Array<{stage:string;source:string;accepted:boolean;request:{error?:string|null};
-    proposal?:{rationale?:string;action?:string;config?:Record<string,unknown>}|null;
-    execution?:{status:string;reason?:string};
-    telemetry?:{best_distance:number;improvement_since_checkpoint:number;stagnated:boolean;operations:number;remaining_operations:number;
-      operator_statistics:Record<string,{attempts:number;accepted_improvements:number;rejected_moves:number;operations:number;distance_reduction:number}>}}>
+  decisions: Array<{stage:string;source:string;accepted:boolean;request:{error?:string|null;calls?:number;inference_seconds?:number};
+    proposal?:{rationale?:string;action?:string;operators?:string[];operation_slice?:number;config?:Record<string,unknown>}|null;
+    execution?:{status:string;reason?:string;action?:string};
+    telemetry?:{operator_order?:string[];best_distance:number;improvement_since_checkpoint:number;stagnated:boolean;operations:number;remaining_operations:number;
+      operator_statistics:Record<string,{attempts:number;accepted_improvements:number;rejected_moves:number;operations:number;distance_reduction:number;improvement_per_operation?:number|null}>}}>
 }
 export type HybridMethod = 'portfolio' | 'vnd' | 'vnd_ils' | 'strategy' | 'adaptive';
 export interface OptimizeRequest {

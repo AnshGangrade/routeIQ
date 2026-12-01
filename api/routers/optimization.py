@@ -127,6 +127,7 @@ def execute(job_id, request, resolved):
                 'final_distance': measured.total_distance, 'improvement_percent': outcome.improvement_percent,
                 'initial_definition': 'best validated constructor within this budget',
                 'operations': outcome.operations_used, 'operation_limit': outcome.operation_limit,
+                'time_limit_seconds': request.seconds,
                 'search_seed': outcome.search_seed, 'budget_exhausted': outcome.budget_exhausted,
                 'operator_calls': outcome.operator_calls, 'accepted_moves': outcome.accepted_moves,
                 'ils_iterations': outcome.ils_iterations, 'selected_source': outcome.final_solution.method,
@@ -163,6 +164,7 @@ def execute(job_id, request, resolved):
                     routing.get_route_geometry_if_road(stored, list(route)))
                 drivers.append(DriverRouteResponse(driver_id=index, route=list(route), distance=measured.route_distances[index],
                     geometry=geometry, duration=duration, geometry_error=error))
+            execution['job_elapsed_seconds'] = time.monotonic() - entry['started']
             response = RoutingResultResponse(instance_id=request.instance_id, method=request.method, drivers=drivers,
                 total_distance=measured.total_distance, longest_route_distance=measured.longest_route_distance,
                 computation_time=outcome.elapsed_seconds, problem_fingerprint=problem.fingerprint,
