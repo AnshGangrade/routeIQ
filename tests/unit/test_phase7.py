@@ -61,6 +61,7 @@ def test_actual_hybrid_application_and_same_matrix_comparison(method):
         assert storage.instance_store[plan['instance_id']]['problem'].fingerprint == before
         comparison = client.get('/api/results/'+plan['instance_id']+'/comparison').json()
         assert len(comparison['comparisons']) == 3
+        assert {r['method'] for r in comparison['comparisons']} == {'nearest_neighbor', '2opt', method}
         assert all(r['matrix_fingerprint']==plan['matrix_fingerprint'] for r in comparison['comparisons'])
         assert all(r['drivers'] for r in comparison['comparisons'])
 

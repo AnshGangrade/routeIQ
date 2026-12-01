@@ -14,10 +14,10 @@ export function OptimizationControls({ budget, setBudget, busy, job, error, onRu
   return <section className="panel stack optimizer" aria-label="Route optimization controls">
     <div className="section-heading"><div><p className="eyebrow">Go beyond a starting route</p><h2>Choose how to optimize</h2></div><span className="badge">Same stops. Same matrix.</span></div>
     <div className="optimizer-options">{([
-      ['portfolio', 'Try trusted starting routes and keep the shortest measured construction.'],
+      ['nearest_neighbor', 'Starting-route baseline.'],
+      ['2opt', 'Traditional route-improvement baseline.'],
       ['vnd', 'Uses trusted construction methods and a sequence of local-search neighbourhood operators to improve the current multi-driver routes. Continues searching within the configured operation and time budgets.'],
-      ['vnd_ils', 'Explore alternative plans after local improvements, within the same budget.'],
-    ] as [Method, string][]).map(([method, description]) => <div key={method}><h3>{method==='vnd'?'Hybrid VND — Conventional search':methodNames[method]}</h3><p>{description}</p><button className="button secondary" disabled={busy} onClick={() => onRun(method)}>Run {methodNames[method]}</button></div>)}</div>
+    ] as [Method, string][]).map(([method, description]) => <div key={method}><h3>{method==='vnd'?'Hybrid VND — Conventional search':method==='nearest_neighbor'?'Nearest Neighbour':methodNames[method]}</h3><p>{description}</p><button className="button secondary" disabled={busy} onClick={() => onRun(method)}>{method==='2opt'?'2-Opt':method==='nearest_neighbor'?'Nearest Neighbour':'Run '+methodNames[method]}</button></div>)}</div>
     <h3>Adaptive VND — LLM-guided search</h3>
     <p>An LLM analyses measured search progress and operator effectiveness. It can adjust operator priorities, work allocation and bounded diversification decisions to spend the remaining search budget more selectively.</p>
     <p className="small muted">The goal is to reduce computational search effort while maintaining good delivery routes. A small increase in route distance may be acceptable when it substantially reduces solver work.</p>
@@ -27,6 +27,7 @@ export function OptimizationControls({ budget, setBudget, busy, job, error, onRu
       <p className="small muted">At most 4 model requests, 15 seconds of provider time, and 40,000 reserved context/output tokens. Selected experience must be terminal development evidence; validation and held-out records are rejected. If Ollama is unavailable, this search cannot start.</p>
       <button className="button secondary" disabled={busy || budget.operations===0 || budget.seconds===0} onClick={()=>onRun('adaptive')}>Run Adaptive LLM search</button>
     </details>
+    <details><summary>Additional search options</summary><button className="button secondary" disabled={busy} onClick={()=>onRun('vnd_ils')}>Run Hybrid VND + ILS</button></details>
     <details><summary>Search budget and reproducibility</summary><p className="small muted">Limits bound computation; reaching a limit is reported as incomplete. Cancellation is cooperative. Road geometry requests may take up to their network timeout to stop.</p><div className="form-grid">
       <label>Operation limit<input disabled={busy} type="number" min="0" max="500000" value={budget.operations} onChange={e => setBudget(b => ({ ...b, operations: Number(e.target.value) }))} /></label>
       <label>Solver time limit (seconds)<input disabled={busy} type="number" min="0" max="30" value={budget.seconds} onChange={e => setBudget(b => ({ ...b, seconds: Number(e.target.value) }))} /></label>

@@ -126,13 +126,14 @@ test('no valid comparison result is actionable and never creates a recommendatio
 const {ComparisonRun}=require('../src/services/comparison.ts');
 const presetInstance={instance_id:'a',distance_units:'map_units',num_stops:1,num_drivers:1,stops:[{stop_id:1}],matrix_fingerprint:'m',problem_fingerprint:'p'};
 const presetResult=method=>({instance_id:'a',method,distance_units:'map_units',longest_route_distance:2,feasible:true,total_distance:2,matrix_fingerprint:'m',problem_fingerprint:'p',drivers:[{driver_id:0,route:[0,1,0],distance:2}],execution:{status:'completed',termination:'local_search_complete'}});
-test('one comparison invocation uses one identity, fixed budgets and rejects repeated starts',async()=>{
+test('one comparison invocation runs exactly two baselines on one identity and rejects repeated starts',async()=>{
  const calls=[],received=[],progress=[];
  const client={solveRouting:async body=>{calls.push(body);return presetResult(body.method);},startOptimization:async body=>{calls.push(body);return {job_id:'j',instance_id:'a',method:'portfolio'};},optimizationStatus:async()=>({job_id:'j',instance_id:'a',method:'portfolio',matrix_fingerprint:'m',problem_fingerprint:'p',status:'completed',result:presetResult('portfolio')})};
  const run=new ComparisonRun(presetInstance,p=>progress.push(p),r=>received.push(r),client);
  await Promise.all([run.run(),run.run()]);
- assert.equal(calls.length,3);assert.equal(received.length,3);assert.ok(calls.every(c=>c.instance_id==='a'));
- assert.equal(calls[2].operations,100000);assert.equal(calls[2].search_seed,0);assert.equal(progress.at(-1).status,'completed');
+ assert.deepEqual(calls.map(c=>c.method),['nearest_neighbor','2opt']);
+ assert.deepEqual(received.map(r=>r.method),['nearest_neighbor','2opt']);
+ assert.ok(calls.every(c=>c.instance_id==='a'));assert.equal(progress.at(-1).status,'completed');
 });
 test('comparison cancellation during a baseline prevents later jobs and publishing late results',async()=>{
  let release;const received=[],progress=[],calls=[];
@@ -145,22 +146,22 @@ test('comparison retains errors instead of inventing success when no method can 
  const progress=[],received=[];
  const client={solveRouting:async()=>{throw Error('offline');},startOptimization:async()=>{throw Error('offline');}};
  await new ComparisonRun(presetInstance,p=>progress.push(p),r=>received.push(r),client).run();
- assert.equal(received.length,0);assert.equal(progress.at(-1).errors.length,3);assert.equal(progress.at(-1).status,'failed');
+ assert.equal(received.length,0);assert.equal(progress.at(-1).errors.length,2);assert.equal(progress.at(-1).status,'failed');
 });
 
-test('comparison cancels only its active optimizer identity and reaches terminal cancelled',async()=>{
- let release;let calls=[];let progress=[];
- const client={solveRouting:async body=>presetResult(body.method),startOptimization:async()=>({job_id:'mine',instance_id:'a',method:'portfolio'}),optimizationStatus:()=>new Promise(r=>release=r),cancelOptimization:async id=>{calls.push(id);return {job_id:id,instance_id:'a',status:'cancelling'};}};
- const run=new ComparisonRun(presetInstance,p=>progress.push(p),()=>{},client);const pending=run.run();
+test('cancelling during the second baseline retains the first and suppresses the late response',async()=>{
+ let release;const received=[],progress=[];
+ const client={solveRouting:async body=>body.method==='2opt'?new Promise(r=>release=r):presetResult(body.method)};
+ const run=new ComparisonRun(presetInstance,p=>progress.push(p),r=>received.push(r),client);const pending=run.run();
  while(!release) await new Promise(r=>setImmediate(r));
- await run.cancel();release({job_id:'mine',instance_id:'a',method:'portfolio',matrix_fingerprint:'m',problem_fingerprint:'p',status:'cancelled'});await pending;
- assert.deepEqual(calls,['mine']);assert.equal(progress.at(-1).status,'cancelled');
+ await run.cancel();release(presetResult('2opt'));await pending;
+ assert.deepEqual(received.map(r=>r.method),['nearest_neighbor']);assert.equal(progress.at(-1).status,'cancelled');
 });
 test('comparison rejects wrong matrix even for an otherwise feasible route',async()=>{
  const received=[],progress=[];
  const client={solveRouting:async body=>({...presetResult(body.method),matrix_fingerprint:'wrong'}),startOptimization:async()=>{throw Error('offline');}};
  await new ComparisonRun(presetInstance,p=>progress.push(p),r=>received.push(r),client).run();
- assert.equal(received.length,0);assert.equal(progress.at(-1).status,'failed');assert.equal(progress.at(-1).errors.length,3);
+ assert.equal(received.length,0);assert.equal(progress.at(-1).status,'failed');assert.equal(progress.at(-1).errors.length,2);
 });
 
 test('completed experiment loop never hides incomplete or failed evaluations in the result headline',()=>{
@@ -173,10 +174,10 @@ test('completed experiment loop never hides incomplete or failed evaluations in 
 
 test('comparison never publishes a feasible incomplete incumbent to primary route state',async()=>{
  const received=[],progress=[];
- const incomplete={...presetResult('portfolio'),execution:{status:'incomplete',termination:'operation_budget',budget_exhausted:true}};
- const client={solveRouting:async body=>presetResult(body.method),startOptimization:async()=>({job_id:'j',instance_id:'a',method:'portfolio'}),optimizationStatus:async()=>({job_id:'j',instance_id:'a',method:'portfolio',matrix_fingerprint:'m',problem_fingerprint:'p',status:'incomplete',result:incomplete})};
+ const incomplete={...presetResult('2opt'),execution:{status:'incomplete',termination:'operation_budget',budget_exhausted:true}};
+ const client={solveRouting:async body=>body.method==='2opt'?incomplete:presetResult(body.method)};
  await new ComparisonRun(presetInstance,p=>progress.push(p),r=>received.push(r),client).run();
- assert.deepEqual(received.map(r=>r.method),['nearest_neighbor','2opt']);
+ assert.deepEqual(received.map(r=>r.method),['nearest_neighbor']);
  assert.equal(progress.at(-1).status,'incomplete');
 });
 
@@ -200,7 +201,7 @@ test('contradictory completed comparison metrics are reported as failures instea
  const received=[],progress=[];
  const client={solveRouting:async body=>({...presetResult(body.method),longest_route_distance:99}),startOptimization:async()=>{throw Error('unavailable')}};
  await new ComparisonRun(presetInstance,p=>progress.push(p),r=>received.push(r),client).run();
- assert.equal(received.length,0);assert.equal(progress.at(-1).status,'failed');assert.equal(progress.at(-1).errors.length,3);
+ assert.equal(received.length,0);assert.equal(progress.at(-1).status,'failed');assert.equal(progress.at(-1).errors.length,2);
 });
 
 function matchedRuns(distance=102, work=75) {
@@ -247,4 +248,42 @@ test('optimization choices explain bounded adaptive allocation and show only rec
   const decision={stage:'checkpoint',source:'deterministic fallback',request:{error:'timeout'},execution:{action:'continue',status:'applied'},telemetry};
   const actual=el(AdaptiveActivity,{evidence:{decisions:[decision],problem:evidence.problem}});
   for(const pattern of [/timeout/,/deterministic fallback/,/continue \/ applied/,/20.00 m/,/80 operations remaining/,/4 attempts/])assert.match(actual,pattern);
+});
+
+
+test('portfolio remains historical evidence only, with no standalone choice',()=>{
+ const {OptimizationControls,defaultBudget}=require('../src/components/OptimizationControls.tsx');
+ assert.doesNotMatch(el(OptimizationControls,{budget:defaultBudget}),/portfolio/i);
+ const html=quietComparison([quietRow('portfolio',1),quietRow('2opt',100)]);
+ assert.doesNotMatch(html.split('<details')[0],/portfolio/i);
+ assert.match(html,/Constructor portfolio/);
+ assert.doesNotMatch(html,/Calculate Constructor portfolio|View Constructor portfolio/);
+});
+
+test('efficiency guidance distinguishes an absent pair from either missing method',()=>{
+ const [v,a]=matchedRuns();
+ assert.doesNotMatch(quietComparison([quietRow('2opt',10)]),/Search efficiency vs route quality|Missing result:/);
+ for(const [row,missing] of [[v,'Adaptive VND'],[a,'Hybrid VND']]){
+   const html=quietComparison([row]);
+   assert.match(html,/Run both Hybrid VND and Adaptive VND on the same plan to compare search efficiency/);
+   assert.ok(html.includes('Missing result: '+missing));assert.doesNotMatch(html,/Comparison unavailable\./);
+ }
+});
+test('all mismatched budgets and missing historical settings identify the affected runs',()=>{
+ const [v,a]=matchedRuns();Object.assign(a.execution,{search_seed:7,operation_limit:250,time_limit_seconds:20});
+ const html=quietComparison([v,a]);
+ for(const text of ['Different search seeds (Hybrid VND 0 vs Adaptive VND 7)',
+   'Different operation limits (Hybrid VND 500 vs Adaptive VND 250)',
+   'Different configured time limits (Hybrid VND 10 s vs Adaptive VND 20 s)']) assert.ok(html.includes(text));
+ delete v.execution.time_limit_seconds;
+ assert.match(quietComparison([v,a]),/Hybrid VND has no valid saved configured time limit/);
+});
+test('identity, status, validation and provider exclusions are explained individually',()=>{
+ const [v,a]=matchedRuns();
+ Object.assign(v,{problem_fingerprint:'old',matrix_fingerprint:'old',distance_units:'meters',server_verified:false});
+ Object.assign(a.execution,{status:'incomplete',termination:'deadline',controller:null});
+ const html=quietComparison([v,a]);
+ for(const pattern of [/problem fingerprint/,/matrix fingerprint/,/different distance units/,/lacks independent route verification/,
+   /did not complete its search schedule \(incomplete, deadline\)/,/lacks a recorded accepted Ollama initial selection/])assert.match(html,pattern);
+ assert.doesNotMatch(html,/Compared with Hybrid VND, adaptive search produced/);
 });

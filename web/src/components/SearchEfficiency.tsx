@@ -1,4 +1,4 @@
-import type { AdaptiveEvidence, MethodComparison } from '../types/api';
+import type { AdaptiveEvidence, ComparisonResponse, InstanceResponse, MethodComparison } from '../types/api';
 import { formatDistance } from '../services/distance';
 
 const measured = (value: unknown): value is number =>
@@ -6,10 +6,10 @@ const measured = (value: unknown): value is number =>
 const seconds = (value: unknown) => measured(value) ? value.toFixed(3) + ' s' : 'Unavailable';
 
 function inferenceSeconds(controller: AdaptiveEvidence) {
-  const requests = controller.decisions.filter(d => d.request.calls === 1);
+  const requests = controller.decisions.filter(d => d.request?.calls === 1);
   if (!requests.length || requests.length !== controller.actual_calls ||
-      requests.some(d => !measured(d.request.inference_seconds))) return null;
-  return requests.reduce((sum, d) => sum + d.request.inference_seconds!, 0);
+      requests.some(d => !measured(d.request?.inference_seconds))) return null;
+  return requests.reduce((sum, d) => sum + d.request?.inference_seconds!, 0);
 }
 
 function percentDifference(delta: number, baseline: number) {
@@ -38,28 +38,66 @@ function RunMetrics({ row, mode }: { row: MethodComparison; mode: string }) {
   </div></article>;
 }
 
-/** The caller supplies only independently verified completed rows from the selected plan. */
-export function SearchEfficiency({ completed, mode }: { completed: MethodComparison[]; mode: string }) {
-  const conventional = completed.find(r => r.method === 'vnd' && r.server_verified);
-  const adaptive = completed.find(r => r.method === 'adaptive' && r.server_verified);
-  const a = adaptive?.execution, b = conventional?.execution;
-  let reason = '';
-  if (!conventional || !adaptive || !a || !b) reason = 'Both searches must complete and pass verification on this plan and matrix.';
-  else {
-    for (const [key, label] of [['search_seed','search seed'], ['operation_limit','operation limit'], ['time_limit_seconds','time limit']] as const) {
-      if (!measured(a[key]) || !measured(b[key]) || a[key] !== b[key]) {
-        reason = 'The configured ' + label + ' is missing or differs between runs.';
-        break;
-      }
+interface EfficiencyProps {
+  comparison: ComparisonResponse | null;
+  instance: InstanceResponse;
+  completed: MethodComparison[];
+}
+
+// Use raw rows to explain exclusions. Only rows admitted by Compare's verification
+// gate can reach the arithmetic below.
+export function SearchEfficiency({ comparison, instance, completed }: EfficiencyProps) {
+  const conventional = comparison?.comparisons.find(row => row.method === 'vnd');
+  const adaptive = comparison?.comparisons.find(row => row.method === 'adaptive');
+  if (!comparison || (!conventional && !adaptive)) return null;
+  if (!conventional || !adaptive) {
+    return <p className="small muted">Run both Hybrid VND and Adaptive VND on the same plan to compare search efficiency.
+      {' '}Missing result: {conventional ? 'Adaptive VND' : 'Hybrid VND'}.</p>;
+  }
+
+  const mode = instance.mode;
+  const reasons: string[] = [];
+  if (comparison.instance_id !== instance.instance_id) reasons.push('The results belong to another plan.');
+  for (const [key,label] of [['problem_fingerprint','problem fingerprint'],['matrix_fingerprint','matrix fingerprint']] as const) {
+    if (!instance[key] || !comparison[key]) reasons.push('The selected plan or comparison is missing its ' + label + '.');
+    else if (comparison[key] !== instance[key]) reasons.push('The comparison ' + label + ' differs from the selected plan.');
+  }
+
+  for (const [name,row] of [['Hybrid VND',conventional],['Adaptive VND',adaptive]] as const) {
+    const before = reasons.length;
+    if ('instance_id' in row && row.instance_id !== instance.instance_id) reasons.push(name + ' belongs to another plan.');
+    for (const [key,label] of [['problem_fingerprint','problem fingerprint'],['matrix_fingerprint','matrix fingerprint'],['distance_units','distance units']] as const) {
+      if (!row[key]) reasons.push(name + ' is missing its ' + label + '.');
+      else if (row[key] !== instance[key]) reasons.push(name + ' has different ' + label + ' from the selected plan.');
     }
-    if (!reason && (a.controller?.mode !== 'ollama' ||
-        !a.controller.decisions.some(d => d.stage === 'initial' && d.source === 'LLM proposal' && d.accepted))) {
-      reason = 'Verified Ollama initial-selection evidence is unavailable.';
+    if (!row.execution) reasons.push(name + ' has no saved execution metadata.');
+    else if (row.execution.status !== 'completed' || row.execution.schedule_completed === false ||
+             row.execution.budget_exhausted || row.execution.neighborhoods_truncated) {
+      reasons.push(name + ' did not complete its search schedule (' + [row.execution.status,row.execution.termination].filter(Boolean).join(', ') + ').');
+    }
+    if (row.server_verified !== true || row.feasible !== true) reasons.push(name + ' lacks independent route verification.');
+    if (!completed.includes(row) && reasons.length === before) reasons.push(name + ' did not pass completed-result verification for this plan.');
+  }
+
+  const a = adaptive.execution, b = conventional.execution;
+  for (const [key,label,unit] of [['search_seed','search seed',''], ['operation_limit','operation limit',''], ['time_limit_seconds','configured time limit',' s']] as const) {
+    const left = b?.[key], right = a?.[key];
+    if (!measured(left) || !measured(right)) {
+      const missing = [!measured(left) && 'Hybrid VND', !measured(right) && 'Adaptive VND'].filter(Boolean).join(' and ');
+      reasons.push(missing + ' has no valid saved ' + label + '.');
+    } else if (left !== right) {
+      reasons.push('Different ' + label + 's (Hybrid VND ' + left + unit + ' vs Adaptive VND ' + right + unit + ').');
     }
   }
-  if (reason || !adaptive || !conventional || !measured(a?.operations) || !measured(b?.operations)) {
+  if (a?.controller?.mode !== 'ollama' || !Array.isArray(a.controller.decisions) ||
+      !a.controller.decisions.some(d => d?.stage === 'initial' && d.source === 'LLM proposal' && d.accepted === true)) {
+    reasons.push('Adaptive VND lacks a recorded accepted Ollama initial selection.');
+  }
+  if (!measured(a?.operations) || !measured(b?.operations)) reasons.push('A solver operation count is missing or invalid.');
+  if (reasons.length || !measured(a?.operations) || !measured(b?.operations)) {
     return <section className="panel"><h2>Search efficiency vs route quality</h2>
-      <p>Comparison unavailable. {reason || 'Solver work was not recorded for both runs.'}</p></section>;
+      <p>Comparison unavailable.</p><ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+      <p>Rerun the affected searches from Route Plan on the selected plan using the same seed, operation limit and time limit.</p></section>;
   }
   const distance = adaptive.total_distance - conventional.total_distance;
   const work = a.operations - b.operations;

@@ -180,14 +180,15 @@ try {
   assert.equal(await evaluate(`document.querySelector('.workspace-advanced').open`),false);
   check('Real result summary names its baseline and reports validated coverage, workload and runtime');
   await evaluate(`document.querySelector('.workspace-advanced').open=true; [...document.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent==='Search budget and reproducibility').open=true`); await fillLabel('Operation limit',30000); await fillLabel('Solver time limit (seconds)',5);
-  for (const [name,method] of [['Constructor portfolio','portfolio'],['Hybrid VND','vnd'],['Hybrid VND + ILS','vnd_ils']]) {
+  for (const [name,method] of [['Hybrid VND','vnd'],['Hybrid VND + ILS','vnd_ils']]) {
+    if(method==='vnd_ils') await evaluate(`[...document.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent==='Additional search options').open=true`);
     await click(`Run ${name}`);
     await waitFor(`document.querySelector('.map-panel select')?.value===${JSON.stringify(method)} && !document.querySelector('.optimizer button:disabled')`);
     const {comparison} = await latestJob(); const row=comparison.comparisons.find(r=>r.method===method);
     assert.ok(row && row.feasible); assert.equal(row.matrix_fingerprint,comparison.matrix_fingerprint);
     assert.ok(['completed','incomplete'].includes(row.execution.status));
   }
-  await screenshot('03-routes'); await responsive('routes'); check('All three hybrid methods run through the real API on the same matrix');
+  await screenshot('03-routes'); await responsive('routes'); check('Both hybrid methods run through the real API on the same matrix');
   await evaluate(`document.querySelector('.driver-select[aria-pressed="true"]')?.click();document.querySelector('.workspace-results').scrollIntoView({block:'start'})`);
   await screenshot('delivery-02-optimized-multi-driver');
   const syntheticIdentity=await evaluate(`(() => {const palette=['#426582','#39736d','#65774b','#a5634d','#78648c'];const svg=document.querySelector('.map-panel svg[role="img"]');return {routeColors:[...new Set([...svg.querySelectorAll('line')].map(l=>l.getAttribute('stroke')).filter(c=>c!=='#191919'))].sort(),markerColors:[...svg.querySelectorAll('g[role="button"]>circle')].map(c=>c.getAttribute('fill')).sort(),expected:palette.sort()};})()`);
@@ -211,14 +212,14 @@ try {
   const adaptiveRequest=requests.filter(r=>r.pathname==='/api/optimization/jobs').at(-1).body;
   assert.equal(adaptiveRequest.adaptive.provider.model,'qwen3:1.7b');assert.equal(adaptiveRequest.search_seed,0);
   await click('Dismiss message');check('Unavailable adaptive provider keeps the current routes and exposes the reason without a random fallback');
-  await click('Compare','nav a'); await waitFor(`document.querySelectorAll('.comparison-table .badge').length===5`);
+  await click('Compare','nav a'); await waitFor(`!!document.querySelector('.comparison-diagnostics')`);
   const beforePreset=requests.filter(r=>r.pathname==='/api/optimization/jobs').length;
   await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Run route comparison').click(); [...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Run route comparison').click()`);
   await click('Home','nav a'); await click('Compare','nav a');
   await waitFor(`document.querySelector('.compare-screen')?.textContent.includes('Comparison complete.')`);
-  assert.equal(requests.filter(r=>r.pathname==='/api/optimization/jobs').length,beforePreset+1);
-  assert.equal(requests.filter(r=>r.pathname==='/api/optimization/jobs').at(-1).body.method,'portfolio');
-  check('One-click comparison ignores repeated clicks and survives navigation with one scoped portfolio job');
+  assert.equal(requests.filter(r=>r.pathname==='/api/optimization/jobs').length,beforePreset);
+  assert.ok(!await evaluate(`document.querySelector('.comparison-action').textContent.toLowerCase().includes('portfolio')`));
+  check('One-click comparison ignores repeated clicks and survives navigation without starting an optimization job');
   assert.match(await evaluate(`document.querySelector('.best-measured').textContent`),/Best completed route.*Baseline: Nearest Neighbor/);
   assert.equal(await evaluate(`document.querySelector('.comparison-diagnostics').open`),false);
   await screenshot('04-comparison');await screenshot('delivery-04-compare'); await responsive('compare'); check('Comparison includes actual work, feasibility and termination for measured methods');
