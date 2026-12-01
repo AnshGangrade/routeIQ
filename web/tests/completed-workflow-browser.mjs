@@ -120,11 +120,48 @@ try {
   await waitFor(`document.querySelector('.route-summary')?.textContent.includes('map units')`);
   const firstPlan=await planId();
   check('Generate Plan returns a completed independently validated baseline');
+  const savedRow=async method=>(await json(`/api/results/${firstPlan}/comparison`)).comparisons.find(r=>r.method===method);
+  for(const [method,button] of [['vnd','Optimize Routes'],['adaptive','Run Adaptive LLM search']]){
+    await click(button);
+    await waitFor(`document.querySelector('select[aria-label="Displayed route method"]')?.value===${JSON.stringify(method)}`);
+    const row=await savedRow(method);
+    const job=await json('/api/optimization/jobs/'+row.execution.optimization_job_id);
+    assert.equal(job.job_id,row.execution.optimization_job_id);
+    assert.equal(job.status,'completed');assert.equal(job.published,true);
+    assert.equal(job.result.method,method);assert.equal(job.result.instance_id,firstPlan);
+    assert.ok(row.server_verified && job.result.execution.independently_validated);
+    assert.deepEqual(job.result.drivers,row.drivers);
+    assert.ok(requests.some(r=>r.pathname==='/api/optimization/jobs/'+job.job_id),'Browser polled this job');
+    assert.equal(await evaluate("!!document.querySelector('.planning-workspace [role=alert]')"),false);
+    check(method+' is confirmed through the real job endpoint and selected in Route Plan');
+  }
+  const successful=await savedRow('adaptive');
+  await click('Run Adaptive LLM search');
+  await waitFor("document.querySelector('.planning-workspace [role=alert]')?.textContent.includes('Adaptive VND failed')");
+  assert.deepEqual(await savedRow('adaptive'),successful);
+  assert.equal(await evaluate("document.querySelector('select[aria-label=\"Displayed route method\"]').value"),'adaptive');
+  check('Failed newer adaptive job retains its earlier verified route in the backend and browser');
+  // Reproduce the older wire format on one response; route and metrics still come from the real solver.
+  await evaluate(`(() => {
+    const original=window.fetch;
+    window.fetch=async (...args)=>{
+      const response=await original(...args);
+      if (!String(args[0]).startsWith('/api/optimization/jobs/') || !response.ok) return response;
+      const job=await response.clone().json();
+      if(job.method!=='vnd' || job.status!=='completed') return response;
+      window.fetch=original;
+      delete job.result.execution.optimization_job_id;
+      return Response.json(job);
+    };
+  })()`);
   await click('Optimize Routes');
-  await waitFor(`document.querySelector('select[aria-label="Displayed route method"]')?.value==='vnd'`);
-  const hybrid=(await json(`/api/results/${firstPlan}/comparison`)).comparisons.find(r=>r.method==='vnd');
-  assert.ok(hybrid.server_verified && hybrid.execution.status==='completed');
-  check('Hybrid optimization completes and publishes independently verified routes');
+  await waitFor("document.querySelector('.planning-workspace [role=alert]')?.textContent.includes('job ID is missing')");
+  await click('Route confirmation details','summary');
+  const receipt=await evaluate("JSON.parse([...document.querySelectorAll('details')].find(d=>d.querySelector(':scope > summary')?.textContent==='Route confirmation details').querySelector('pre').textContent)");
+  assert.equal(receipt.result_job_id_present,false);assert.equal(receipt.published,true);
+  assert.equal(receipt.independently_validated,true);assert.equal(receipt.route_metrics,'passed');
+  assert.equal(await evaluate("document.querySelector('select[aria-label=\"Displayed route method\"]').value"),'adaptive');
+  check('An older response without the route job ID exposes the precise failed check and retains the displayed route');
   await click('Evolution','nav a');
   await waitFor(`document.querySelector('.strategy-config button[type="submit"]')?.disabled===false`);
   assert.equal(await evaluate(`document.querySelectorAll('.strategy-lab select,.strategy-lab input[type="radio"]').length`),0);

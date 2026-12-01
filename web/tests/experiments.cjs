@@ -83,13 +83,27 @@ test('accepted proposals and successfully evaluated proposals are distinct count
 test('only complete validated strategy applications can replace the current result',()=>{
  const {completedOptimizationResult}=require('../src/services/product.ts');
  const instance={instance_id:'p',problem_fingerprint:'fp',matrix_fingerprint:'m',distance_units:'map_units',num_stops:1,num_drivers:1,stops:[{stop_id:1}]};
- const result={...instance,method:'strategy',feasible:true,total_distance:4,longest_route_distance:4,drivers:[{driver_id:0,route:[0,1,0],distance:4}],execution:{status:'completed',termination:'local_search_complete',schedule_completed:true,route_validity:'validated',independently_validated:true}};
- const job={...instance,method:'strategy',status:'completed',result};
+ const result={...instance,method:'strategy',feasible:true,total_distance:4,longest_route_distance:4,drivers:[{driver_id:0,route:[0,1,0],distance:4}],execution:{status:'completed',search_status:'completed',termination:'local_search_complete',schedule_completed:true,route_validity:'validated',independently_validated:true,optimization_job_id:'job-1',budget_exhausted:false,neighborhoods_truncated:0}};
+ const job={...instance,method:'strategy',status:'completed',result,job_id:'job-1',published:true,termination:'local_search_complete'};
  assert.equal(completedOptimizationResult(instance,job),result);
  for(const status of ['incomplete','cancelled','failed'])assert.equal(completedOptimizationResult(instance,{...job,status}),null);
  for(const change of [{matrix_fingerprint:'wrong'},{total_distance:3},{longest_route_distance:3},{feasible:false},{execution:{...result.execution,termination:'operation_budget'}},{execution:{...result.execution,independently_validated:false}}])
   assert.throws(()=>completedOptimizationResult(instance,{...job,result:{...result,...change}}));
- assert.equal(completedOptimizationResult(instance,{...job,published:false}),null);
+ assert.throws(()=>completedOptimizationResult(instance,{...job,published:false}),/publication/);
+ for(const [change,reason] of [
+  [{published:undefined},/publication/],[{result:null},/contained no route/],[{job_id:''},/job ID is missing/],
+  [{result:{...result,execution:{...result.execution,optimization_job_id:undefined}}},/job ID is missing/],
+  [{result:{...result,execution:{...result.execution,optimization_job_id:'old-job'}}},/different optimization job/],
+  [{result:{...result,method:'vnd'}},/route method/],[{matrix_fingerprint:'old'},/matrix fingerprint/],
+  [{result:{...result,total_distance:3}},/fleet total differs/],[{result:{...result,longest_route_distance:0}},/longest route differs/],
+  [{result:{...result,drivers:[{driver_id:0,route:[0,2,0],distance:4}]}},/stop coverage/],
+  [{result:{...result,execution:{...result.execution,independently_validated:false}}},/Independent route validation/],
+  [{result:{...result,execution:{...result.execution,budget_exhausted:true}}},/finished schedule/],
+  [{termination:'deadline'},/termination reason/],
+ ]) assert.throws(()=>completedOptimizationResult(instance,{...job,...change,controller:{prompt:'private payload'}}),err=>{
+   assert.match(err.message,reason);assert.equal(err.checks.job_status,'completed');
+   assert.doesNotMatch(JSON.stringify(err.checks),/private payload/);return true;
+ });
 });
 
 

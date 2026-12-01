@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CompareScreen } from './components/CompareScreen';
 import { StrategyLab } from './components/StrategyLab';
 import { defaultBudget } from './components/OptimizationControls';
-import { activeStatus, watchTask, completedOptimizationResult, validateCompletedResult } from './services/product';
+import { activeStatus, watchTask, completedOptimizationResult, ConfirmationError, validateCompletedResult } from './services/product';
 import { api } from './services/api';
 import { generatePlan, initialPlan, methodNames, viewFromHash } from './services/workflow';
 import type { Method, View } from './services/workflow';
@@ -34,7 +34,8 @@ function App() {
   const restoreRoutes = useRef(false);
   const invalidateComparison = () => setRefresh(value => value + 1);
   const [optimizationId, setOptimizationId] = useState<string | null>(null);
-  const [optimizationError, setOptimizationError] = useState<string | null>(null);
+  const [optimizationError, setOptimizationError] = useState<string | ConfirmationError | null>(null);
+  const requestedMethod = useRef<HybridMethod | null>(null);
   const [submittedDraft, setSubmittedDraft] = useState<string | null>(null);
   const optimizationRef = useRef<string | null>(null);
   const [draft, setDraft] = useState(initialPlan);
@@ -82,6 +83,7 @@ function App() {
       const running = history.current.find(a=>samePlan(a,plan) && activeStatus(a.status));
       if (running?.job_id) {
         optimizationRef.current = running.job_id;
+        requestedMethod.current = running.method;
         setOptimizationId(running.job_id);
         setOptimization({...running,job_id:running.job_id,status:'pending',stage:'reconnecting'});
       } else if (running) record({...running,status:'unavailable',termination:'launch_unconfirmed',updated:Date.now()});
@@ -99,7 +101,25 @@ function App() {
     return ()=>{current=false;};
   }, [restorePlan]);
   function applyJob(plan: InstanceResponse, progress: OptimizationJob, latest?: Attempt) {
-    if (optimizationRef.current !== progress.job_id || instanceRef.current !== progress.instance_id || !samePlan(progress,plan))
+    if (optimizationRef.current !== progress.job_id || instanceRef.current !== plan.instance_id) return;
+    if (progress.status === 'completed') {
+      setOptimizationId(null);
+      invalidateComparison();
+      try {
+        const result = completedOptimizationResult(plan,progress,requestedMethod.current ?? progress.method);
+        if (!result) return;
+        if (latest) record(fromJob(latest,progress));
+        setOptimization(progress); setOptimizationError(null);
+        setResults(previous => new Map(previous).set(progress.method,result)); setMethod(progress.method); setDriver(null);
+      } catch (error) {
+        if (!(error instanceof ConfirmationError)) throw error;
+        if (latest) record({...latest,job_id:progress.job_id,status:'completed',verified:false,
+          published:samePlan(progress,plan) && progress.published===true,distance:undefined,updated:Date.now()});
+        setOptimization(null); setOptimizationError(error);
+      }
+      return;
+    }
+    if (!samePlan(progress,plan) || progress.method!==requestedMethod.current)
       throw new Error('Unexpected optimization result identity.');
     const updated = latest ? fromJob(latest,progress) : null;
     if (updated) record(updated);
@@ -109,14 +129,6 @@ function App() {
     invalidateComparison();
     if (progress.status === 'failed') setOptimizationError(updated ? attemptMessage(updated,plan.mode) : 'Optimization failed. Your earlier routes were retained.');
     if (progress.status === 'incomplete') setOptimizationError('No new completed result was produced. Your previous completed routes were retained.');
-    if (progress.status !== 'completed') return;
-    try {
-      const published = completedOptimizationResult(plan,progress);
-      if (!published || updated && (!updated.verified || !updated.published)) throw new Error();
-      setResults(previous => new Map(previous).set(progress.method,published)); setMethod(progress.method); setDriver(null);
-    } catch {
-      setOptimizationError('The completed route could not be confirmed. Previous routes were retained.');
-    }
   }
   useEffect(() => {
     if (!optimizationId || !instance) return;
@@ -204,14 +216,16 @@ function App() {
       throw new Error('Use 0–500,000 operations, 0–30 seconds, and a whole-number search seed.');
     }
     if (attempt) record(attempt);
+    optimizationRef.current = null;
+    requestedMethod.current = selected;
     let response: OptimizationJob;
     try {
       response = await api.startOptimization({ instance_id: instance.instance_id, method: selected, search_seed:budget.search_seed,
       ...(selected==='strategy' ? {} : {operations:budget.operations,seconds:budget.seconds}),
       ...(selected === 'adaptive' ? {adaptive:{provider:{model:budget.adaptiveModel || 'qwen3:1.7b',temperature:.3,timeout:5,retries:0,max_tokens:768},experience_job_ids:(budget.experienceJobs || '').split(',').map(s=>s.trim()).filter(Boolean)}} : {}),
       ...(selected === 'strategy' ? { strategy_job_id: strategyJob, strategy_id: strategyId } : {}) });
-      if (response.instance_id !== instanceRef.current || response.method !== selected ||
-          response.problem_fingerprint !== identity.problem_fingerprint || response.matrix_fingerprint !== identity.matrix_fingerprint)
+      if (instanceRef.current !== identity.instance_id || response.status !== 'completed' &&
+          (!samePlan(identity,response) || response.method !== selected))
         throw new Error('Optimization started for an unexpected plan or matrix.');
     } catch (reason) {
       if (!attempt) throw reason;

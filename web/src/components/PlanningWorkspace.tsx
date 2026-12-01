@@ -9,7 +9,7 @@ import { OptimizationDetails } from './OptimizationDetails';
 import { useConfirm } from './Design';
 import { parseCoordinatePair } from '../services/inputs';
 import { validatePlan, type PlanDraft, type Method } from '../services/workflow';
-import { activeStatus, statusText } from '../services/product';
+import { activeStatus, ConfirmationError, statusText } from '../services/product';
 import type { InstanceResponse, RoutingResultResponse, OptimizationJob } from '../types/api';
 
 interface Props {
@@ -18,10 +18,12 @@ interface Props {
   stale: boolean; busy: boolean; method: Method; onMethod: (method:Method)=>void;
   driver: number|null; onDriver:(id:number|null)=>void; onGenerate:()=>void; onRun:(method:Method)=>void;
   budget: Budget; setBudget: Dispatch<SetStateAction<Budget>>; job: OptimizationJob|null;
-  optimizationError: string|null; onCancel:()=>void;
+  optimizationError: string|ConfirmationError|null; onCancel:()=>void;
 }
 
 export function PlanningWorkspace(p: Props) {
+  const confirmation = p.optimizationError instanceof ConfirmationError ? p.optimizationError : null;
+  const optimizationMessage = typeof p.optimizationError === 'string' ? p.optimizationError : confirmation?.message ?? null;
   const confirm=useConfirm();
   const [editing,setEditing]=useState(!p.instance);
   const [expanded,setExpanded]=useState(true);
@@ -104,9 +106,10 @@ export function PlanningWorkspace(p: Props) {
           {draft.mode==='road' ? <button type="button" className="button secondary" disabled={p.busy || draft.stops.length>=99} onClick={()=>patch({stops:[...draft.stops,{lon:'',lat:''}]})}>Add stop</button> : <p className="small muted">Generate Plan to create coordinates. Change the count, layout or seed to regenerate; arbitrary synthetic coordinate editing is not supported by the existing API.</p>}
         </section>
         {result && instance && <section className="workspace-results" aria-label="Calculated route results"><h2>Route results</h2>{editingMap && <button className="text-button" onClick={()=>setEditing(false)}>View calculated routes</button>}<CompactResults result={result} instance={instance} results={p.results}/><RouteExplanation instance={instance} result={result} baseline={p.results.get('nearest_neighbor')} onFocus={selectDriver}/><p className="small muted">Calculated sequence below. Draft order above is unchanged.</p><DriverDetailsPanel result={result} instance={instance} selectedDriverId={p.driver} onDriverSelect={selectDriver} selectedStopId={selectedStop} onStopSelect={selectStop}/></section>}
-        {current && <details className="workspace-advanced"><summary>Advanced routing and diagnostics</summary><OptimizationControls budget={p.budget} setBudget={p.setBudget} busy={p.busy} job={p.job} error={p.optimizationError} onRun={p.onRun} onCancel={p.onCancel}/>{result && <OptimizationDetails result={result} mode={instance!.mode}/>}</details>}
+        {current && <details className="workspace-advanced"><summary>Advanced routing and diagnostics</summary><OptimizationControls budget={p.budget} setBudget={p.setBudget} busy={p.busy} job={p.job} error={confirmation ? null : optimizationMessage} onRun={p.onRun} onCancel={p.onCancel}/>{result && <OptimizationDetails result={result} mode={instance!.mode}/>}</details>}
         {error && <p role="alert" className="notice error">{error}</p>}
-        {p.optimizationError && <p role="alert" className="notice error">{p.optimizationError}</p>}
+        {optimizationMessage && <p role="alert" className="notice error">{optimizationMessage}</p>}
+        {confirmation && <details><summary>Route confirmation details</summary><pre>{JSON.stringify(confirmation.checks,null,2)}</pre></details>}
         {p.job && <p role="status" className="small">{p.stale ? 'Previous optimization' : 'Optimization'} {statusText(p.job.status)} · {statusText(p.job.stage)}</p>}
       </div>
       <div className="planning-actions"><button className="button primary" disabled={p.busy||locating} onClick={()=>void generate()}>Generate Plan</button><button className="button primary" disabled={!current||!result||p.busy} onClick={()=>{setEditing(false);p.onRun('vnd');}}>Optimize Routes</button>{activeStatus(p.job?.status) ? <button className="button secondary" disabled={p.job?.status==='cancelling'} onClick={p.onCancel}>Cancel Optimization</button> : <button className="button secondary" disabled={!current||p.busy} onClick={()=>{setEditing(true);setExpanded(true);}}>Edit Plan</button>}</div>

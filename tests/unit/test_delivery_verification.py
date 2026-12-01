@@ -84,6 +84,70 @@ def test_api_rejects_protected_experience_before_model_creation(api_context,monk
     assert response.status_code==422 and 'development' in response.json()['detail'] and not opt.jobs
 
 
+@pytest.mark.parametrize('method', ['vnd', 'adaptive'])
+def test_published_job_wire_contract_and_retention(api_context, monkeypatch, method):
+    client, opt, _, storage = api_context
+    monkeypatch.setattr(opt, 'AdaptiveController', lambda request, **kw:
+                        AdaptiveController(request, provider=Scripted(), **kw))
+    plan = client.post('/api/instances', json={'num_stops': 10, 'num_drivers': 3, 'seed': 0}).json()
+    request = {'instance_id': plan['instance_id'], 'method': method}
+    if method == 'adaptive':
+        request['adaptive'] = {}
+
+    def run(**limits):
+        start = client.post('/api/optimization/jobs', json={**request, **limits})
+        assert start.status_code == 202
+        return client.get('/api/optimization/jobs/' + start.json()['job_id']).json()
+
+    job = run()
+    row = job['result']
+    assert job['status'] == 'completed' and job['published'] is True
+    assert row['method'] == job['method'] == method
+    for key in ('instance_id', 'problem_fingerprint', 'matrix_fingerprint'):
+        assert row[key] == job[key] == plan[key]
+    assert row['distance_units'] == plan['distance_units'] and row['feasible'] is True
+    execution = row['execution']
+    assert execution['optimization_job_id'] == job['job_id']
+    assert execution['independently_validated'] is execution['schedule_completed'] is True
+    assert execution['status'] == execution['search_status'] == 'completed'
+    assert execution['termination'] == job['termination'] == 'local_search_complete'
+    problem = storage.instance_store[plan['instance_id']]['problem']
+    measured = validate_fleet_solution(problem, [d['route'] for d in row['drivers']])
+    assert (row['total_distance'], row['longest_route_distance']) == (measured.total_distance, measured.longest_route_distance)
+
+    if method == 'vnd':
+        later = run(operations=0)
+        assert later['status'] == 'incomplete'
+    else:
+        def unavailable(*args, **kwargs):
+            raise opt.ControllerUnavailable()
+        monkeypatch.setattr(opt, 'AdaptiveController', unavailable)
+        later = run()
+        assert later['status'] == 'failed'
+    assert later['published'] is False and later['job_id'] != job['job_id']
+    saved, = client.get('/api/results/' + plan['instance_id'] + '/comparison').json()['comparisons']
+    assert saved['server_verified'] and saved['execution']['optimization_job_id'] == job['job_id']
+    assert saved['drivers'] == row['drivers']
+
+
+def test_serialization_failure_cannot_replace_previous_completed_route(api_context, monkeypatch):
+    client, opt, _, _ = api_context
+    plan = client.post('/api/instances', json={'num_stops': 6, 'num_drivers': 2, 'seed': 2}).json()
+    request = {'instance_id': plan['instance_id'], 'method': 'vnd'}
+    def run():
+        job_id = client.post('/api/optimization/jobs', json=request).json()['job_id']
+        return client.get('/api/optimization/jobs/' + job_id).json()
+    previous = run()
+    assert previous['published'] is True
+    def fail_dump(*args, **kwargs):
+        raise ValueError('Serialization failed')
+    monkeypatch.setattr(opt.RoutingResultResponse, 'model_dump', fail_dump)
+    failed = run()
+    assert failed['status'] == 'failed' and failed['published'] is False and failed['result'] is None
+    saved, = client.get('/api/results/' + plan['instance_id'] + '/comparison').json()['comparisons']
+    assert saved['execution']['optimization_job_id'] == previous['job_id']
+
+
 def test_scoped_adaptive_cancellation_reaches_terminal_without_affecting_other_job(api_context,monkeypatch):
     client,opt,_,storage=api_context
     providers=[]

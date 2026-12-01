@@ -28,7 +28,8 @@ from api import storage
 from api.routers import strategies, optimization, routing
 import engine.road
 from engine.road.models import RoadDistanceResult
-from engine.strategies.provider import OllamaProvider
+from engine.strategies.provider import AdaptiveOllamaProvider, OllamaProvider
+from engine.strategies import adaptive
 from engine.routing.validation import validate_fleet_solution
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +53,25 @@ def fixture_provider(config):
 
 
 strategies.OllamaProvider = fixture_provider
+
+
+# Real adaptive controller, solver, routes and HTTP serialization. Only Ollama's
+# transport is replaced. The second launch exercises an invalid initial proposal.
+adaptive_launches = 0
+def adaptive_provider(config):
+    global adaptive_launches
+    adaptive_launches += 1
+    reject_initial = adaptive_launches == 2
+    def respond(request):
+        initial = 'config' in json.loads(request.content)['format']['properties']
+        decision = {'action': 'continue'}
+        if initial:
+            decision = {} if reject_initial else {'config': {'construction': 'legacy_2opt', 'operators': ['swap'], 'ils_iterations': 0}}
+        return httpx.Response(200, json={'done': True, 'message': {'content': json.dumps(decision)}})
+    return AdaptiveOllamaProvider(config, httpx.MockTransport(respond))
+
+
+adaptive.AdaptiveOllamaProvider = adaptive_provider
 
 
 def matrix_fixture(coordinates):

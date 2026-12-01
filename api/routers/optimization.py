@@ -170,6 +170,8 @@ def execute(job_id, request, resolved):
                 computation_time=outcome.elapsed_seconds, problem_fingerprint=problem.fingerprint,
                 matrix_fingerprint=problem.matrix_fingerprint, distance_units=problem.distance_units,
                 feasible=True, execution=execution)
+            # Materialize the job's wire result before committing either piece of state.
+            serialized_result = response.model_dump(mode='json')
             with lock:
                 if cancel.is_set():
                     update(status='cancelled', stage='finished', termination='cancelled', execution=execution)
@@ -177,9 +179,10 @@ def execute(job_id, request, resolved):
                 with storage.storage_lock:
                     previous=storage.routing_results.get((request.instance_id,request.method))
                     publish=not (previous and (previous.execution or {}).get('status')=='completed' and execution['status']!='completed')
-                    if publish: storage.routing_results[(request.instance_id, request.method)] = response
-                update(status=execution['status'], stage='finished', termination=outcome.termination_reason,
-                       result=response.model_dump(mode='json'), execution=execution,published=publish)
+                    if publish:
+                        storage.routing_results[(request.instance_id, request.method)] = response
+                    update(status=execution['status'], stage='finished', termination=outcome.termination_reason,
+                           result=serialized_result, execution=execution, published=publish)
     except ControllerUnavailable:
         update(status='cancelled' if cancel.is_set() else 'failed',stage='finished',
                termination='cancelled' if cancel.is_set() else 'controller_unavailable',

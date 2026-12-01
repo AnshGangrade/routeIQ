@@ -78,10 +78,10 @@ function apiResponse(url, request) {
       const original=routes.get(body.instance_id+':2opt'),job_id='complete-'+body.method;
       const controller=body.method==='adaptive'?{model:'fixture',mode:'ollama',calls:1,actual_calls:1,model_seconds:.01,reserved_tokens:16,reported_tokens:8,usage_known:true,decisions:[{stage:'initial',source:'LLM proposal',accepted:true,request:{calls:1}}]}:null;
       const result={...original,method:body.method,execution:{optimization_job_id:job_id,status:'completed',termination:'local_search_complete',
-        search_status:'completed',schedule_completed:true,independently_validated:true,search_seed:body.search_seed,operation_limit:body.operations,
+        search_status:'completed',schedule_completed:true,independently_validated:true,route_validity:'validated',budget_exhausted:false,neighborhoods_truncated:0,search_seed:body.search_seed,operation_limit:body.operations,
         time_limit_seconds:body.seconds,operations:120,controller}};
       routes.set(body.instance_id+':'+body.method,result);
-      return [202,{...body,job_id,status:'completed',published:true,result,problem_fingerprint:original.problem_fingerprint,matrix_fingerprint:original.matrix_fingerprint}];
+      return [202,{...body,job_id,status:'completed',termination:'local_search_complete',published:true,result,problem_fingerprint:original.problem_fingerprint,matrix_fingerprint:original.matrix_fingerprint}];
     }
     if(body.method==='vnd'){
       const plan=instances.get(body.instance_id);
@@ -103,9 +103,9 @@ function apiResponse(url, request) {
     assert.equal(strategyJobs.get(body.strategy_job_id).status,'completed');
     const job_id=`optimization-${optimizationJobs.size+1}`;
     const original=routes.get(body.instance_id+':2opt');assert.ok(original);
-    const result={...original,method:'strategy',feasible:true,execution:{status:'completed',termination:'local_search_complete',search_status:'completed',schedule_completed:true,route_validity:'validated',independently_validated:true}};
+    const result={...original,method:'strategy',feasible:true,execution:{optimization_job_id:job_id,status:'completed',termination:'local_search_complete',search_status:'completed',schedule_completed:true,route_validity:'validated',independently_validated:true,budget_exhausted:false,neighborhoods_truncated:0}};
     routes.set(body.instance_id+':strategy',result);
-    const job={job_id,instance_id:body.instance_id,problem_fingerprint:original.problem_fingerprint,matrix_fingerprint:original.matrix_fingerprint,method:'strategy',status:'completed',result};
+    const job={job_id,instance_id:body.instance_id,problem_fingerprint:original.problem_fingerprint,matrix_fingerprint:original.matrix_fingerprint,method:'strategy',status:'completed',termination:'local_search_complete',published:true,result};
     optimizationJobs.set(job_id,job);return [200,job];
   }
   if(pathname.startsWith('/api/optimization/jobs/')){
